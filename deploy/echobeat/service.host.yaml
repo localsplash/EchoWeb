@@ -1,0 +1,8 @@
+# EchoService is deliberately NOT gated on the database jobs: it journals
+# inbound messages to disk before it needs MySQL, so it should be accepting
+# Tychron's webhooks as early as possible and replay once the database is up.
+services:
+  echobeat-service:
+    depends_on:
+      echobeat-mysql:
+        condition: service_started

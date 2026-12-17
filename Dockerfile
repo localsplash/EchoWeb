@@ -24,7 +24,8 @@ COPY --from=build /app/openapi.yaml ./openapi.yaml
 COPY public ./public
 # Keep the existing application UID for mounted file ownership.
 RUN addgroup -S -g 101 app && adduser -S -u 100 app -G app
-RUN mkdir -p /app/inbound && chown -R app:app /app
+# /data holds the EchoBeat client list; a new volume inherits this ownership.
+RUN mkdir -p /app/inbound /data && chown -R app:app /app /data
 USER app
 EXPOSE 3160
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:3160/healthz || exit 1

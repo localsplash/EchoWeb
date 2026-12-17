@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>EchoBeat admin</title>
+  <link rel="icon" href="/img/echo-favicon.svg" type="image/svg+xml" />
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; color: #0f172a; background: #f8fafc; margin: 0;
+      display: grid; place-items: center; min-height: 100vh; }
+    form { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 2rem; width: min(22rem, 90vw); }
+    h1 { font-size: 1.125rem; margin: 0 0 1.25rem; }
+    label { display: block; font-size: .875rem; font-weight: 600; margin-bottom: .375rem; }
+    input { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem .75rem;
+      border: 1px solid #cbd5e1; border-radius: 8px; }
+    button { margin-top: 1rem; width: 100%; font: inherit; font-weight: 600; color: #fff; background: #2563eb;
+      border: 0; border-radius: 8px; padding: .625rem; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    #error { color: #b91c1c; font-size: .875rem; margin: .75rem 0 0; min-height: 1.25rem; }
+  </style>
+</head>
+<body>
+  <form method="post" action="/admin/login">
+    <h1>EchoBeat admin</h1>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" autofocus required />
+    <button type="submit">Sign in</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <script>
+    var error = new URLSearchParams(location.search).get('error');
+    if (error) document.getElementById('error').textContent = error === 'wait'
+      ? 'Too many attempts. Try again in a few minutes.'
+      : 'That password is not right.';
+  </script>
+</body>
+</html>

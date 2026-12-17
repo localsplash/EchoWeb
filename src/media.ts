@@ -46,9 +46,9 @@ export function registerMediaRoute(
       return void res
         .status(403)
         .json({ error: 'Choose an authorized business' });
-    const storedPath = mediaPath(
-      req.originalUrl.slice('/media'.length),
-    );
+    // req.url, not originalUrl: EchoBeat serves this under /<number>/media
+    // and strips that prefix before routing.
+    const storedPath = mediaPath(req.url.slice('/media'.length));
     if (!storedPath)
       return void res.status(400).json({ error: 'Invalid media path' });
     const internal = config().MEDIA_INTERNAL_BASE_URL;

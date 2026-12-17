@@ -1,0 +1,190 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import request from 'supertest';
+import { buildApp } from './app';
+import { loadEnv, setConfigForTesting, type AppConfig } from './config';
+import { parseClients } from './echobeat';
+
+const fake = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
+vi.mock('./db', () => ({
+  getDb: () => ({ query: async () => [fake.rows] }),
+}));
+
+const origin = 'https://echobeat.x.tld';
+const CSV = [
+  'business_name,ct_tychron_number,forward_to_number',
+  '"Acme Plumbing, Inc.",12025550101,12025550901',
+  'Second Shop,12025550102,12025550902',
+].join('\n');
+
+let dir: string;
+let calls: Array<{ url: URL; method: string; body: Record<string, unknown> | null }>;
+
+function start() {
+  vi.stubEnv('LOG_LEVEL', 'silent');
+  vi.stubEnv('SETTINGS_SOURCE', 'env');
+  setConfigForTesting({
+    ...loadEnv(),
+    ECHOBEAT_ADMIN_PASSWORD: 'open sesame',
+    ECHOBEAT_CLIENTS_FILE: path.join(dir, 'clients.csv'),
+    ECHO_SERVICE_BASE_URL: 'http://echo-service.test',
+    APP_BASE_URL: origin,
+  } as AppConfig);
+  return buildApp();
+}
+
+async function signIn(app: ReturnType<typeof buildApp>): Promise<string> {
+  const response = await request(app)
+    .post('/admin/login')
+    .set('Origin', origin)
+    .type('form')
+    .send({ password: 'open sesame' });
+  return String(response.headers['set-cookie']).split(';')[0];
+}
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'echobeat-web-'));
+  fs.writeFileSync(path.join(dir, 'clients.csv'), CSV);
+  fake.rows = [];
+  calls = [];
+  vi.stubGlobal('fetch', async (input: URL | string, init?: RequestInit) => {
+    calls.push({
+      url: new URL(String(input)),
+      method: init?.method ?? 'GET',
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    });
+    return new Response(JSON.stringify({ items: [] }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('client list', () => {
+  it('reads quoted names and rejects the whole file on any bad row', () => {
+    expect(parseClients(CSV)).toEqual({
+      errors: [],
+      clients: [
+        { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901' },
+        { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902' },
+      ],
+    });
+    const bad = parseClients(`${CSV}\nShort,2025550103,12025550903\nRepeat,12025550101,12025550904\n${'x'.repeat(101)},12025550105,12025550905`);
+    expect(bad.clients).toEqual([]);
+    expect(bad.errors).toEqual([
+      'Row 4: ct_tychron_number is not 11 digits starting with 1',
+      'Row 5: ct_tychron_number repeats an earlier row',
+      'Row 6: business_name is over 100 characters',
+    ]);
+    expect(parseClients('name,number\nA,1').errors[0]).toMatch(/first row must name the columns/);
+  });
+});
+
+describe('a client link', () => {
+  it('opens the messaging view for a listed number and proxies with that business number', async () => {
+    const app = start();
+    const page = await request(app).get('/12025550101');
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('id="businessName"');
+
+    const list = await request(app).get('/12025550101/api/conversations');
+    expect(list.status).toBe(200);
+    expect(calls[0].url.href).toBe('http://echo-service.test/api/conversations?businessNumber=2025550101');
+
+    const name = await request(app).get('/12025550101/api/business-phones');
+    expect(name.body.item.displayName).toBe('Acme Plumbing, Inc.');
+
+    await request(app)
+      .post('/12025550102/api/conversations/3105550000/send')
+      .set('Origin', origin)
+      .send({ text: 'hello', businessNumber: 9999999999 });
+    expect(calls[1].url.pathname).toBe('/api/conversations/3105550000/send');
+    expect(calls[1].body).toEqual({ text: 'hello', draftMediaIds: [], businessNumber: 2025550102 });
+  });
+
+  it('answers an unlisted number, and anything without a number, as not found', async () => {
+    const app = start();
+    expect((await request(app).get('/12025550199')).status).toBe(404);
+    expect((await request(app).get('/12025550199/api/conversations')).status).toBe(404);
+    for (const route of ['/api/conversations', '/api/me', '/settings', '/auth/identity', '/choose-business', '/api/carrier-applications'])
+      expect((await request(app).get(route)).status, route).toBe(404);
+    expect((await request(app).get('/12025550101/api/carrier-applications')).status).toBe(404);
+    expect((await request(app).get('/12025550101/settings')).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+
+  it('never deletes messages or conversations', async () => {
+    const app = start();
+    const gone = await request(app).delete('/12025550101/api/conversations/3105550000').set('Origin', origin);
+    expect(gone.status).toBe(403);
+    expect((await request(app).delete('/12025550101/api/messages/5').set('Origin', origin)).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('/admin', () => {
+  it('needs the password, and a wrong one gets nothing', async () => {
+    const app = start();
+    expect((await request(app).get('/admin')).text).toContain('name="password"');
+    expect((await request(app).get('/admin/api/overview')).status).toBe(401);
+    const wrong = await request(app).post('/admin/login').set('Origin', origin).type('form').send({ password: 'nope' });
+    expect(wrong.headers.location).toBe('/admin?error=1');
+    expect(wrong.headers['set-cookie']).toBeUndefined();
+    expect((await request(app).get('/admin/api/overview').set('Cookie', 'echobeat_admin=9999999999.' + 'a'.repeat(64))).status).toBe(401);
+  });
+
+  it('lists every client number and, separately, numbers outside the list that got messages', async () => {
+    const app = start();
+    const cookie = await signIn(app);
+    fake.rows = [
+      { iBusinessNumber: 2025550101, total: 5, inbound: 4, unread: 2, lastAt: '2026-12-17T10:00:00.000Z' },
+      { iBusinessNumber: 2025550777, total: 1, inbound: 1, unread: 1, lastAt: '2026-12-17T11:00:00.000Z' },
+    ];
+    expect((await request(app).get('/admin').set('Cookie', cookie)).text).toContain('Unlisted numbers');
+    const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
+    expect(overview.body.clients).toEqual([
+      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', total: 5, inbound: 4, unread: 2, lastAt: '2026-12-17T10:00:00.000Z' },
+      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', total: 0, inbound: 0, unread: 0, lastAt: null },
+    ]);
+    expect(overview.body.unknown).toEqual([
+      { number: '12025550777', total: 1, inbound: 1, unread: 1, lastAt: '2026-12-17T11:00:00.000Z' },
+    ]);
+  });
+
+  it('lets an admin open an unlisted number, and look at a client without marking it read', async () => {
+    const app = start();
+    const cookie = await signIn(app);
+    const unlisted = await request(app).get('/12025550777/api/conversations').set('Cookie', cookie);
+    expect(unlisted.status).toBe(200);
+    expect(calls[0].url.searchParams.get('businessNumber')).toBe('2025550777');
+
+    const peek = await request(app).post('/12025550101/api/conversations/3105550000/read').set('Origin', origin).set('Cookie', cookie);
+    expect(peek.body).toEqual({ ok: true, skipped: 'admin view' });
+    expect(calls).toHaveLength(1);
+    // The client's own visit does mark it read.
+    await request(app).post('/12025550101/api/conversations/3105550000/read').set('Origin', origin);
+    expect(calls[1].url.pathname).toBe('/api/conversations/3105550000/read');
+  });
+
+  it('replaces the client list from an uploaded CSV, keeping the old one when the new one is invalid', async () => {
+    const app = start();
+    const cookie = await signIn(app);
+    const upload = (text: string) =>
+      request(app).post('/admin/api/clients').set('Origin', origin).set('Cookie', cookie).set('Content-Type', 'text/csv').send(text);
+    const rejected = await upload('business_name,ct_tychron_number,forward_to_number\nBad,123,456');
+    expect(rejected.status).toBe(400);
+    expect((await request(app).get('/12025550101')).status).toBe(200);
+
+    const accepted = await upload('business_name\tct_tychron_number\tforward_to_number\nNew Client\t12025550300\t12025550301');
+    expect(accepted.body).toEqual({ count: 1, errors: [] });
+    expect((await request(app).get('/12025550300')).status).toBe(200);
+    expect((await request(app).get('/12025550101')).status).toBe(404);
+    expect((await request(app).post('/admin/api/clients').set('Origin', origin).send('x')).status).toBe(401);
+  });
+});

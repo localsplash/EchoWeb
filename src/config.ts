@@ -25,7 +25,30 @@ const envSchema = z.object({
   // service names differ, as in a preview environment.
   ECHO_SERVICE_BASE_URL: z.string().default('http://echo-service-private:8080'),
   MEDIA_INTERNAL_BASE_URL: z.string().default('http://echo-media:8082'),
+
+  // EchoBeat: with SETTINGS_SOURCE=env there is no NocoDB and no Identity;
+  // the settings below are read from this environment instead.
+  SETTINGS_SOURCE: z.string().default(''),
+  /** Password for /admin. Blank leaves the admin page closed. */
+  ECHOBEAT_ADMIN_PASSWORD: z.string().default(''),
+  /** The client list (business_name, ct_tychron_number, forward_to_number). */
+  ECHOBEAT_CLIENTS_FILE: z.string().default('/data/clients.csv'),
 });
+
+/** EchoBeat mode: environment settings, access by client number, /admin. */
+export function isEchoBeat(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.SETTINGS_SOURCE ?? '').trim().toLowerCase() === 'env';
+}
+
+/** The setting keys as the environment holds them, blanks dropped. */
+function envSettings(source: NodeJS.ProcessEnv = process.env): Settings {
+  const values: Settings = Object.create(null);
+  for (const key of SETTING_KEYS) {
+    const raw = (source[key] ?? '').trim();
+    if (raw) values[key] = raw;
+  }
+  return values;
+}
 
 export type EnvConfig = z.infer<typeof envSchema>;
 
@@ -112,16 +135,19 @@ function assemble(env: EnvConfig, settings: Settings): AppConfig {
 /** Read the settings and replace the snapshot. Throws if they cannot be read. */
 export async function refreshConfig(): Promise<AppConfig> {
   const env = loadEnv();
-  if (!platformStore) platformStore = new PlatformSettingsStore(env);
-  const settings = await platformStore.get();
+  const echoBeat = isEchoBeat();
+  if (!echoBeat && !platformStore) platformStore = new PlatformSettingsStore(env);
+  const settings = echoBeat ? envSettings() : await platformStore!.get();
   const config = assemble(env, settings);
-  for (const key of [
-    'PARENT_DOMAIN',
-    'ECHO_SERVICE_BASE_URL',
-    'APP_BASE_URL',
-    'IDENTITY_BASE_URL',
-    'MEDIA_INTERNAL_BASE_URL',
-  ] as const) {
+  for (const key of (echoBeat
+    ? (['ECHO_SERVICE_BASE_URL', 'APP_BASE_URL', 'MEDIA_INTERNAL_BASE_URL'] as const)
+    : ([
+        'PARENT_DOMAIN',
+        'ECHO_SERVICE_BASE_URL',
+        'APP_BASE_URL',
+        'IDENTITY_BASE_URL',
+        'MEDIA_INTERNAL_BASE_URL',
+      ] as const))) {
     if (!config[key])
       throw new SettingsUnavailableError(
         'unconfigured',

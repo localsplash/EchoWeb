@@ -1,5 +1,22 @@
 # EchoWeb
 
+## EchoBeat branch
+
+This branch is the temporary EchoBeat deployment (`echobeat.localsplash.com`).
+With `SETTINGS_SOURCE=env` (which `compose.yaml` sets) EchoWeb reads its
+settings from the environment and uses neither NocoDB nor Identity:
+
+- `/<11-digit tracking number>` opens the messaging view for that client. The
+  number must be on the client list; the link is the only credential.
+- `/admin` takes `ECHOBEAT_ADMIN_PASSWORD` and lists every client number, the
+  numbers outside the list that received messages, and EchoService's inbound
+  status. It is also where the client list CSV is uploaded.
+- Messages and conversations cannot be deleted.
+
+The code is in [`src/echobeat.ts`](src/echobeat.ts); deployment is in
+[`deploy/echobeat`](deploy/echobeat/README.md). Without `SETTINGS_SOURCE=env`
+the application behaves as on `main`, which the rest of this file describes.
+
 Echo's messaging browser and backend-for-frontend. Identity owns users, businesses, memberships and browser sessions; EchoService owns messaging operations; the echo_db schema (AidaPlatformDB/echo) owns messaging and media records. This app reads messaging/media ownership from MySQL and sends messaging operations through `ECHO_SERVICE_BASE_URL`.
 
 ## Development and configuration

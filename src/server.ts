@@ -1,6 +1,6 @@
 import './timezone';
 import { buildApp } from './app';
-import { ensureFreshConfig, loadEnv, refreshConfig } from './config';
+import { ensureFreshConfig, isEchoBeat, loadEnv, refreshConfig } from './config';
 import { startIdentityRegistration } from './identityEvents';
 
 const RETRY_DELAY_MS = 5_000;
@@ -13,7 +13,7 @@ async function main() {
   for (let attempt = 1; ; attempt++) {
     try {
       await refreshConfig();
-      console.log('[settings] PlatformConfig configuration read');
+      console.log(isEchoBeat() ? '[settings] EchoBeat: configuration read from the environment' : '[settings] PlatformConfig configuration read');
       break;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -35,7 +35,7 @@ async function main() {
   app.listen(env.PORT, () => {
     console.log(`EchoWeb listening on :${env.PORT}`);
     // After listen, so the ping Identity sends on registration is answered.
-    startIdentityRegistration(ensureFreshConfig);
+    if (!isEchoBeat()) startIdentityRegistration(ensureFreshConfig);
   });
 }
 

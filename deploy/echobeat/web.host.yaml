@@ -1,0 +1,13 @@
+# Host wiring for echobeat-web: a loopback port for deploy.sh's health check,
+# and start order. The service itself is defined in EchoWeb/compose.yaml.
+services:
+  echobeat-web:
+    ports:
+      - 127.0.0.1:${ECHOBEAT_WEB_PORT:-18170}:3160
+    depends_on:
+      echo-db-users:
+        condition: service_completed_successfully
+      echobeat-service:
+        condition: service_started
+      echobeat-media:
+        condition: service_started

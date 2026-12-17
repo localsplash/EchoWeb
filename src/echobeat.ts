@@ -1,0 +1,489 @@
+/**
+ * EchoBeat: the temporary, deliberately simple front door.
+ *
+ * There is no Identity here. A client opens `/<their tracking number>` — the
+ * 11-digit number is the whole credential, shared privately — and gets the
+ * ordinary Echo messaging view bound to that number. `/admin` takes one shared
+ * password and lists every client number, plus the numbers that received
+ * messages without being on the client list.
+ *
+ * The messaging routes in app.ts are unchanged: this module resolves the
+ * number in the URL to the same session object Identity used to supply, strips
+ * the prefix, and lets the request carry on.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import type mysql from 'mysql2/promise';
+import type { AppConfig } from './config';
+import type { PlatformSession } from './platformSession';
+
+export interface Client {
+  businessName: string;
+  /** 11 digits, as shared with the client and used in their link. */
+  trackingNumber: string;
+  forwardToNumber: string;
+}
+
+export interface EchoBeatRequestState {
+  session: PlatformSession;
+  admin: boolean;
+  /** On the client list, as opposed to a number only an admin may open. */
+  known: boolean;
+}
+
+type EchoBeatRequest = express.Request & { echoBeat?: EchoBeatRequestState };
+
+const HEADER = ['business_name', 'ct_tychron_number', 'forward_to_number'];
+const US_NUMBER = /^1\d{10}$/;
+
+// ─── Client list ──────────────────────────────────────────────────────────────
+
+/** RFC 4180 fields: quotes, doubled quotes, commas and newlines inside quotes. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  const input = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch === '"' && input[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',' || ch === '\t') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && input[i + 1] === '\n') i++;
+      row.push(field);
+      field = '';
+      rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  if (field || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((cells) => cells.some((cell) => cell.trim()));
+}
+
+/** Parse and validate a client list. Any error rejects the whole file. */
+export function parseClients(text: string): {
+  clients: Client[];
+  errors: string[];
+} {
+  const rows = parseCsv(text);
+  const errors: string[] = [];
+  if (!rows.length) return { clients: [], errors: ['The file is empty'] };
+  const header = rows[0].map((cell) => cell.trim().toLowerCase());
+  const columns = HEADER.map((name) => header.indexOf(name));
+  if (columns.some((index) => index < 0))
+    return {
+      clients: [],
+      errors: [`The first row must name the columns ${HEADER.join(', ')}`],
+    };
+  const clients: Client[] = [];
+  const seen = new Set<string>();
+  rows.slice(1).forEach((cells, index) => {
+    const line = index + 2;
+    const [businessName, trackingNumber, forwardToNumber] = columns.map(
+      (column) => (cells[column] ?? '').trim(),
+    );
+    const problems: string[] = [];
+    if (!businessName) problems.push('business_name is blank');
+    if (businessName.length > 100)
+      problems.push('business_name is over 100 characters');
+    if (!US_NUMBER.test(trackingNumber))
+      problems.push('ct_tychron_number is not 11 digits starting with 1');
+    if (!US_NUMBER.test(forwardToNumber))
+      problems.push('forward_to_number is not 11 digits starting with 1');
+    if (seen.has(trackingNumber))
+      problems.push('ct_tychron_number repeats an earlier row');
+    if (problems.length) {
+      if (errors.length < 20) errors.push(`Row ${line}: ${problems.join('; ')}`);
+      else if (errors.length === 20) errors.push('…and more');
+      return;
+    }
+    seen.add(trackingNumber);
+    clients.push({ businessName, trackingNumber, forwardToNumber });
+  });
+  if (!errors.length && !clients.length) errors.push('The file has no client rows');
+  return { clients: errors.length ? [] : clients, errors };
+}
+
+/** The client list, held in memory and kept in one CSV file on a volume. */
+export class ClientStore {
+  private byNumber = new Map<string, Client>();
+  loadedAt: string | null = null;
+  fault: string | null = null;
+
+  constructor(private readonly file: string) {
+    this.load();
+  }
+
+  private load(): void {
+    try {
+      if (!fs.existsSync(this.file)) {
+        this.fault = 'No client list has been loaded yet';
+        return;
+      }
+      const { clients, errors } = parseClients(fs.readFileSync(this.file, 'utf8'));
+      if (errors.length) {
+        this.fault = `The stored client list is invalid: ${errors[0]}`;
+        return;
+      }
+      this.set(clients, fs.statSync(this.file).mtime);
+    } catch (error) {
+      this.fault = `The client list could not be read: ${(error as Error).message}`;
+    }
+  }
+
+  private set(clients: Client[], at: Date): void {
+    this.byNumber = new Map(clients.map((client) => [client.trackingNumber, client]));
+    this.loadedAt = at.toISOString();
+    this.fault = null;
+  }
+
+  /** Validate, then replace the stored file and the list in memory. */
+  replace(text: string): { count: number; errors: string[] } {
+    const { clients, errors } = parseClients(text);
+    if (errors.length) return { count: 0, errors };
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const temporary = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, text, { mode: 0o600 });
+    fs.renameSync(temporary, this.file);
+    this.set(clients, new Date());
+    return { count: clients.length, errors: [] };
+  }
+
+  get(trackingNumber: string): Client | undefined {
+    return this.byNumber.get(trackingNumber);
+  }
+
+  all(): Client[] {
+    return [...this.byNumber.values()];
+  }
+}
+
+// ─── Admin sign-in ────────────────────────────────────────────────────────────
+
+const ADMIN_COOKIE = 'echobeat_admin';
+const ADMIN_TTL_SECONDS = 12 * 60 * 60;
+const LOGIN_WINDOW_MS = 5 * 60_000;
+const LOGIN_MAX_FAILURES = 20;
+
+/** Derived from the password, so changing it signs every admin out. */
+function adminKey(password: string): Buffer {
+  return crypto.createHash('sha256').update(`echobeat-admin\n${password}`).digest();
+}
+
+function sign(password: string, expires: number): string {
+  return crypto.createHmac('sha256', adminKey(password)).update(String(expires)).digest('hex');
+}
+
+function sameText(a: string, b: string): boolean {
+  const left = crypto.createHash('sha256').update(a).digest();
+  const right = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
+export function isAdmin(req: express.Request, password: string): boolean {
+  if (!password) return false;
+  const value = req.headers.cookie
+    ?.split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${ADMIN_COOKIE}=`))
+    ?.slice(ADMIN_COOKIE.length + 1);
+  const match = /^(\d{10,13})\.([0-9a-f]{64})$/.exec(value ?? '');
+  if (!match) return false;
+  const expires = Number(match[1]);
+  return expires > Date.now() / 1000 && sameText(match[2], sign(password, expires));
+}
+
+function adminCookie(password: string | null): string {
+  if (!password)
+    return `${ADMIN_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+  const expires = Math.floor(Date.now() / 1000) + ADMIN_TTL_SECONDS;
+  return `${ADMIN_COOKIE}=${expires}.${sign(password, expires)}; Path=/; Max-Age=${ADMIN_TTL_SECONDS}; HttpOnly; SameSite=Lax; Secure`;
+}
+
+// ─── Routes ───────────────────────────────────────────────────────────────────
+
+function page(title: string, body: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>${title}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;color:#0f172a;background:#f8fafc;margin:0;
+display:grid;place-items:center;min-height:100vh}main{max-width:26rem;padding:2rem;text-align:center}
+h1{font-size:1.25rem;margin:0 0 .5rem}p{color:#475569;margin:0}</style></head>
+<body><main><h1>${title}</h1><p>${body}</p></main></html>`;
+}
+
+/** What a number's session looks like to the messaging routes in app.ts. */
+function sessionFor(businessNumber: number, name: string): PlatformSession {
+  return {
+    sSessionId: 'echobeat',
+    iUserId: 0,
+    iOrgId: null,
+    iTenantId: null,
+    iBusinessNumber: businessNumber,
+    role: 'USER',
+    bIsSuperAdmin: false,
+    email: null,
+    displayName: name,
+    orgName: name,
+    businesses: [],
+  };
+}
+
+/** The messaging paths a number's page may use; everything else is 404. */
+const ALLOWED = [
+  /^\/$/,
+  /^\/api\/me$/,
+  /^\/api\/business-phones$/,
+  /^\/api\/conversations(\/|$)/,
+  /^\/api\/drafts\//,
+  /^\/media\//,
+];
+
+interface MessageStats extends mysql.RowDataPacket {
+  iBusinessNumber: number;
+  total: number;
+  inbound: number;
+  unread: number;
+  lastAt: Date | null;
+}
+
+export function registerEchoBeat(
+  app: express.Express,
+  db: mysql.Pool,
+  config: () => AppConfig,
+): { guard: express.RequestHandler; clients: ClientStore } {
+  const clients = new ClientStore(config().ECHOBEAT_CLIENTS_FILE);
+  const publicDir = path.join(__dirname, '..', 'public');
+  const password = () => config().ECHOBEAT_ADMIN_PASSWORD;
+  const failures = { count: 0, resetAt: 0 };
+
+  app.use((_req, res, next) => {
+    // Private links: keep them out of search engines, and out of the Referer
+    // sent to other sites. (`same-origin`, not `no-referrer`, which would
+    // also blank the Origin header the sign-in form is checked against.)
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+    res.set('Referrer-Policy', 'same-origin');
+    next();
+  });
+
+  app.get('/', (_req, res) => {
+    res.send(page('EchoBeat', 'Open the link you were sent to see your messages.'));
+  });
+
+  // ── Admin ────────────────────────────────────────────────────────────────────
+
+  const requireAdmin: express.RequestHandler = (req, res, next) => {
+    if (isAdmin(req, password())) return next();
+    res.status(401).json({ error: 'Admin sign-in required' });
+  };
+
+  app.get('/admin', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.sendFile(
+      path.join(publicDir, isAdmin(req, password()) ? 'echobeat-admin.html' : 'echobeat-login.html'),
+    );
+  });
+
+  app.post('/admin/login', (req, res) => {
+    const now = Date.now();
+    if (now > failures.resetAt) Object.assign(failures, { count: 0, resetAt: now + LOGIN_WINDOW_MS });
+    if (failures.count >= LOGIN_MAX_FAILURES) return res.redirect('/admin?error=wait');
+    const supplied = String(req.body?.password ?? '');
+    if (!password() || !sameText(supplied, password())) {
+      failures.count += 1;
+      return res.redirect('/admin?error=1');
+    }
+    res.append('Set-Cookie', adminCookie(password()));
+    res.redirect('/admin');
+  });
+
+  app.post('/admin/logout', (_req, res) => {
+    res.append('Set-Cookie', adminCookie(null));
+    res.redirect('/admin');
+  });
+
+  app.get('/admin/api/overview', requireAdmin, async (_req, res, next) => {
+    try {
+      const [rows] = await db.query<MessageStats[]>(
+        `SELECT iBusinessNumber,
+                COUNT(*) AS total,
+                SUM(bInbound = 1) AS inbound,
+                SUM(bInbound = 1 AND bIsRead = 0) AS unread,
+                MAX(dtCreated) AS lastAt
+           FROM sms_tbl_Message
+          GROUP BY iBusinessNumber`,
+      );
+      const stats = new Map(rows.map((row) => [Number(row.iBusinessNumber), row]));
+      const shape = (row?: MessageStats) => ({
+        total: Number(row?.total ?? 0),
+        inbound: Number(row?.inbound ?? 0),
+        unread: Number(row?.unread ?? 0),
+        lastAt: row?.lastAt ?? null,
+      });
+      const known = new Set<number>();
+      const list = clients.all().map((client) => {
+        const number = Number(client.trackingNumber.slice(1));
+        known.add(number);
+        return { ...client, ...shape(stats.get(number)) };
+      });
+      const unknown = rows
+        .filter((row) => !known.has(Number(row.iBusinessNumber)))
+        .map((row) => {
+          const digits = String(row.iBusinessNumber);
+          return {
+            // Stored numbers are 10 digits; show and link them as the
+            // 11-digit form the client list uses.
+            number: digits.length === 10 ? `1${digits}` : digits,
+            ...shape(row),
+          };
+        })
+        .sort((a, b) => String(b.lastAt ?? '').localeCompare(String(a.lastAt ?? '')));
+      res.set('Cache-Control', 'no-store');
+      res.json({
+        clients: list,
+        unknown,
+        clientList: { count: list.length, loadedAt: clients.loadedAt, fault: clients.fault },
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  /** EchoService's own account of what the carrier delivered. */
+  app.get('/admin/api/inbound', requireAdmin, async (_req, res) => {
+    try {
+      const response = await fetch(
+        new URL('/api/echobeat/inbound', config().ECHO_SERVICE_BASE_URL),
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      res.status(response.status).json(await response.json());
+    } catch {
+      res.status(502).json({ error: 'EchoService did not answer' });
+    }
+  });
+
+  app.post('/admin/api/replay', requireAdmin, async (req, res) => {
+    try {
+      const response = await fetch(
+        new URL('/api/echobeat/replay', config().ECHO_SERVICE_BASE_URL),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ includeRejected: Boolean(req.body?.includeRejected) }),
+          signal: AbortSignal.timeout(120_000),
+        },
+      );
+      res.status(response.status).json(await response.json());
+    } catch {
+      res.status(502).json({ error: 'EchoService did not answer' });
+    }
+  });
+
+  app.post(
+    '/admin/api/clients',
+    requireAdmin,
+    express.text({ type: () => true, limit: '2mb' }),
+    (req, res) => {
+      const result = clients.replace(typeof req.body === 'string' ? req.body : '');
+      if (result.errors.length) return res.status(400).json(result);
+      res.json(result);
+    },
+  );
+
+  app.use('/admin', (_req, res) => {
+    res.status(404).json({ error: 'Not found' });
+  });
+
+  // ── /<number>/… ──────────────────────────────────────────────────────────────
+
+  app.use((req: EchoBeatRequest, res, next) => {
+    const match = /^\/(\d{1,15})(?=\/|$)/.exec(req.path);
+    if (!match) return next();
+    const admin = isAdmin(req, password());
+    const client = clients.get(match[1]);
+    // Unknown numbers answer exactly as a mistyped link does.
+    if (!client && !admin)
+      return res
+        .status(404)
+        .send(page('Not found', 'This link is not recognised. Check it with the person who sent it to you.'));
+
+    const businessNumber = US_NUMBER.test(match[1])
+      ? Number(match[1].slice(1))
+      : Number(match[1]);
+    req.echoBeat = {
+      session: sessionFor(businessNumber, client?.businessName ?? `Unlisted number ${match[1]}`),
+      admin,
+      known: Boolean(client),
+    };
+    req.url = req.url.slice(match[0].length) || '/';
+    if (!req.url.startsWith('/')) req.url = `/${req.url}`;
+
+    if (!ALLOWED.some((pattern) => pattern.test(req.path)))
+      return res.status(404).json({ error: 'Not found' });
+    res.set('Cache-Control', 'no-store');
+
+    // This system exists so that no message goes missing: nothing is deleted
+    // from here. (Removing an attachment from an unsent draft is not that.)
+    if (req.method === 'DELETE' && !req.path.startsWith('/api/drafts/'))
+      return res.status(403).json({ error: 'Deleting messages is turned off' });
+
+    if (req.method === 'GET' && req.path === '/api/business-phones')
+      return res.json({
+        item: {
+          iBusinessNumber: businessNumber,
+          displayName: req.echoBeat.session.displayName,
+        },
+      });
+
+    // Served here, not by the static handler, which would redirect a link
+    // without a trailing slash.
+    if (req.method === 'GET' && req.path === '/')
+      return res.sendFile(path.join(publicDir, 'index.html'));
+
+    // An admin looking in on a client must not clear the client's unread marks.
+    if (admin && client && req.method === 'POST' && /^\/api\/conversations\/[^/]+\/read$/.test(req.path))
+      return res.json({ ok: true, skipped: 'admin view' });
+
+    next();
+  });
+
+  /** Mounted after the static files: nothing else is reachable without a number. */
+  const guard: express.RequestHandler = (req: EchoBeatRequest, res, next) => {
+    if (req.echoBeat) return next();
+    res.status(404).send(page('Not found', 'There is nothing at this address.'));
+  };
+
+  return { guard, clients };
+}
+
+export function echoBeatSession(req: express.Request): PlatformSession | null {
+  return (req as EchoBeatRequest).echoBeat?.session ?? null;
+}
+
+/** Browser config: point the page's API and media requests at its own number. */
+export function echoBeatConfigScript(): string {
+  return `(function(){
+  var m=location.pathname.match(/^\\/(\\d{1,15})(?:\\/|$)/);var base=m?'/'+m[1]:'';
+  window.ECHO_CONFIG={MEDIA_BASE_URL:base+'/media',UISP_PLUGIN_URL:'',PUSHER_KEY:'',PUSHER_CLUSTER:'',ECHOBEAT:true};
+  var send=window.fetch;
+  window.fetch=function(input,init){
+    if(typeof input==='string'&&input.indexOf('/api/')===0)input=base+input;
+    return send.call(this,input,init);
+  };
+  document.documentElement.classList.add('echobeat');
+})();`;
+}
