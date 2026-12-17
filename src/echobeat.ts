@@ -393,6 +393,45 @@ export function registerEchoBeat(
     }
   });
 
+  /** Tychron setup: stored by EchoService, with the addresses Tychron must call. */
+  app.get('/admin/api/tychron', requireAdmin, async (_req, res) => {
+    try {
+      const response = await fetch(
+        new URL('/api/echobeat/tychron', config().ECHO_SERVICE_BASE_URL),
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      const data = (await response.json()) as Record<string, unknown>;
+      const base = config().APP_BASE_URL.replace(/\/+$/, '');
+      res.set('Cache-Control', 'no-store');
+      res.status(response.status).json({
+        ...data,
+        callbackUrls: { sms: `${base}/v1/tychron/sms`, mms: `${base}/v1/tychron/mms` },
+      });
+    } catch {
+      res.status(502).json({ error: 'EchoService did not answer' });
+    }
+  });
+
+  app.put('/admin/api/tychron', requireAdmin, async (req, res) => {
+    try {
+      const body: Record<string, string> = {};
+      for (const key of ['apiToken', 'webhookUser', 'webhookPass', 'smsUrl', 'mmsUrl'])
+        if (typeof req.body?.[key] === 'string') body[key] = req.body[key];
+      const response = await fetch(
+        new URL('/api/echobeat/tychron', config().ECHO_SERVICE_BASE_URL),
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      res.status(response.status).json(await response.json());
+    } catch {
+      res.status(502).json({ error: 'EchoService did not answer' });
+    }
+  });
+
   app.post(
     '/admin/api/clients',
     requireAdmin,

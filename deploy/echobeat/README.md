@@ -23,9 +23,10 @@ a Docker host and proxy network with a standard Echo stack.
    cp EchoWeb/deploy/echobeat/.env.example .env && chmod 600 .env
    ```
 
-2. Fill in every blank in `.env`: the admin password, the Tychron webhook
-   user/password, the Tychron API token, and three MySQL passwords (generate
-   these). Check `ECHO_PROXY_NETWORK` names the reverse proxy's network and
+2. Fill in `.env`: the admin password and three MySQL passwords (generate
+   these) are required. The Tychron webhook user/password and API token are
+   starting values only and may be left blank: all three are entered and
+   corrected at `/admin` → **Tychron setup**, which wins over `.env`. Check `ECHO_PROXY_NETWORK` names the reverse proxy's network and
    that `ECHO_TRUSTED_CIDR` does not overlap it.
 
 3. `./deploy.sh` — creates the network and volumes, builds, starts, and waits
@@ -42,11 +43,14 @@ a Docker host and proxy network with a standard Echo stack.
    comma- or tab-separated). The file is validated as a whole and kept on the
    `echobeat-web-data` volume. It is not in any repository.
 
-6. Point Tychron at EchoBeat. On the Switch for the client numbers, set
-   - SMS callback `https://echobeat.localsplash.com/v1/tychron/sms`
-   - MMS callback `https://echobeat.localsplash.com/v1/tychron/mms`
-
-   both `POST`, with the basic-auth pair from `.env`.
+6. Set up Tychron at `/admin` → **Tychron setup**. The page shows the two
+   callback addresses to enter on the Switch for the client numbers
+   (`https://echobeat.localsplash.com/v1/tychron/sms` and `/mms`, both `POST`),
+   and holds the callback user/password and the API token used to send
+   replies. Values saved there are stored in the database (one carrier
+   application row named `EchoBeat`), apply without a restart, and can be
+   corrected at any time. While the callback user and password are both blank
+   the callbacks accept anyone, so set them before pointing Tychron here.
 
 ## Check it
 

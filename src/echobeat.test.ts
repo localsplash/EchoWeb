@@ -172,6 +172,30 @@ describe('/admin', () => {
     expect(calls[1].url.pathname).toBe('/api/conversations/3105550000/read');
   });
 
+  it('reads and saves the Tychron setup through EchoService, for admins only', async () => {
+    const app = start();
+    expect((await request(app).get('/admin/api/tychron')).status).toBe(401);
+    expect((await request(app).put('/admin/api/tychron').set('Origin', origin).send({ apiToken: 'x' })).status).toBe(401);
+    expect(calls).toEqual([]);
+
+    const cookie = await signIn(app);
+    const shown = await request(app).get('/admin/api/tychron').set('Cookie', cookie);
+    expect(calls[0].url.href).toBe('http://echo-service.test/api/echobeat/tychron');
+    expect(shown.body.callbackUrls).toEqual({
+      sms: 'https://echobeat.x.tld/v1/tychron/sms',
+      mms: 'https://echobeat.x.tld/v1/tychron/mms',
+    });
+
+    await request(app)
+      .put('/admin/api/tychron')
+      .set('Origin', origin)
+      .set('Cookie', cookie)
+      .send({ apiToken: 'new-token', webhookUser: '', smsUrl: 7, somethingElse: 'ignored' });
+    expect(calls[1].method).toBe('PUT');
+    // Only known text fields travel on; an empty string means "clear".
+    expect(calls[1].body).toEqual({ apiToken: 'new-token', webhookUser: '' });
+  });
+
   it('replaces the client list from an uploaded CSV, keeping the old one when the new one is invalid', async () => {
     const app = start();
     const cookie = await signIn(app);

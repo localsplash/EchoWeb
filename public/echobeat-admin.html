@@ -44,6 +44,21 @@
       background: #2563eb; color: #fff; font-weight: 600; }
     .muted { color: #94a3b8; }
     .empty { padding: 2rem; text-align: center; color: #64748b; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+    .card h2 { font-size: .9375rem; margin: 0 0 .5rem; }
+    .card h2:not(:first-child) { margin-top: 1.25rem; }
+    .card p { margin: 0 0 .75rem; }
+    .card dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .5rem 1rem; align-items: center; }
+    .card dt { font-weight: 600; } .card dd { margin: 0; }
+    code { background: #f1f5f9; border-radius: 6px; padding: .125rem .375rem; overflow-wrap: anywhere; }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: .75rem 1rem; }
+    .fields label { display: grid; gap: .25rem; font-weight: 600; }
+    .fields input { font: inherit; font-weight: 400; padding: .375rem .625rem; border: 1px solid #cbd5e1; border-radius: 8px; width: 100%; min-width: 0; }
+    .row { display: flex; gap: .5rem; align-items: center; }
+    .src { font-weight: 400; font-size: .75rem; color: #64748b; }
+    small { font-weight: 400; }
+    button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+    button.primary:hover { background: #1d4ed8; }
     details { margin-top: 1rem; }
     summary { cursor: pointer; font-weight: 600; }
     pre { background: #0f172a; color: #e2e8f0; padding: .75rem; border-radius: 8px; overflow: auto; font-size: .75rem; }
@@ -62,6 +77,7 @@
       <div role="tablist">
         <button role="tab" id="tab-clients" aria-selected="true" aria-controls="panel">Clients</button>
         <button role="tab" id="tab-unknown" aria-selected="false" aria-controls="panel">Unlisted numbers</button>
+        <button role="tab" id="tab-tychron" aria-selected="false" aria-controls="tychron">Tychron setup</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
       <label id="activeOnly"><input type="checkbox" id="onlyActive" /> Only with messages</label>
@@ -72,6 +88,59 @@
     </div>
 
     <div class="table" id="panel" role="tabpanel"></div>
+
+    <section id="tychron" role="tabpanel" hidden>
+      <div class="card">
+        <h2>1. What to enter in Tychron</h2>
+        <p class="muted">On the Switch for the client numbers, set both callbacks to <b>POST</b> to these addresses,
+          with HTTP Basic authentication using the user and password in section 2.</p>
+        <dl>
+          <dt>SMS callback</dt><dd><code id="cbSms"></code> <button type="button" data-copy="cbSms">Copy</button></dd>
+          <dt>MMS callback</dt><dd><code id="cbMms"></code> <button type="button" data-copy="cbMms">Copy</button></dd>
+        </dl>
+      </div>
+
+      <form class="card" id="tychronForm" autocomplete="off">
+        <h2>2. Callback sign-in <span class="muted">(what Tychron presents to EchoBeat)</span></h2>
+        <p class="muted">Must match what is entered in Tychron exactly. If they differ, Tychron's messages are refused
+          but kept; once corrected, use the button at the bottom of this page to process them.</p>
+        <div class="fields">
+          <label>User <span class="src" id="srcWebhookUser"></span>
+            <input id="webhookUser" spellcheck="false" autocomplete="off" /></label>
+          <label>Password <span class="src" id="srcWebhookPass"></span>
+            <span class="row"><input id="webhookPass" type="password" spellcheck="false" autocomplete="new-password" />
+              <button type="button" id="showPass">Show</button></span></label>
+        </div>
+
+        <h2>3. Sending replies <span class="muted">(what EchoBeat presents to Tychron)</span></h2>
+        <div class="fields">
+          <label>Tychron API token <span class="src" id="srcApiToken"></span>
+            <input id="apiToken" type="password" spellcheck="false" autocomplete="new-password" />
+            <small class="muted" id="tokenHint"></small></label>
+        </div>
+        <details>
+          <summary>Send addresses (leave blank for Tychron's standard ones)</summary>
+          <div class="fields">
+            <label>SMS send URL <input id="smsUrl" type="url" spellcheck="false" /><small class="muted" id="effSms"></small></label>
+            <label>MMS send URL <input id="mmsUrl" type="url" spellcheck="false" /><small class="muted" id="effMms"></small></label>
+          </div>
+        </details>
+
+        <p class="row">
+          <button type="submit" class="primary">Save changes</button>
+          <span id="tychronSaved" class="muted" role="status"></span>
+        </p>
+        <p class="muted">Changes apply straight away, with no restart. Clearing a field returns it to the value
+          the server was deployed with.</p>
+      </form>
+
+      <div class="card">
+        <h2>After correcting the callback sign-in</h2>
+        <p class="muted">Messages Tychron sent with the wrong user or password were refused but kept. This processes
+          them. It processes everything that was refused, whoever sent it, so use it only after a sign-in mismatch.</p>
+        <button type="button" id="replayRejected">Process refused messages</button>
+      </div>
+    </section>
 
     <details>
       <summary>Messages that were received but not stored</summary>
@@ -136,7 +205,6 @@
       $('tab-clients').textContent = 'Clients (' + o.clients.length + ')';
       $('tab-unknown').textContent = 'Unlisted numbers (' + o.unknown.length + ')';
       var clientsTab = state.tab === 'clients';
-      $('activeOnly').hidden = !clientsTab;
       var query = $('search').value.trim().toLowerCase();
       var digits = query.replace(/\D/g, '');
       var rows = (clientsTab ? o.clients : o.unknown).filter(function (row) {
@@ -198,14 +266,92 @@
       }
     }
 
-    ['clients', 'unknown'].forEach(function (name) {
+    ['clients', 'unknown', 'tychron'].forEach(function (name) {
       $('tab-' + name).onclick = function () {
+        ['clients', 'unknown', 'tychron'].forEach(function (other) {
+          $('tab-' + other).setAttribute('aria-selected', String(other === name));
+        });
+        var setup = name === 'tychron';
+        $('tychron').hidden = !setup;
+        $('panel').hidden = setup;
+        $('search').hidden = setup;
+        $('activeOnly').hidden = setup || name !== 'clients';
+        if (setup) return loadTychron();
         state.tab = name;
-        $('tab-clients').setAttribute('aria-selected', String(name === 'clients'));
-        $('tab-unknown').setAttribute('aria-selected', String(name === 'unknown'));
         renderTable();
       };
     });
+
+    /* ── Tychron setup ── */
+    var SOURCES = { admin: 'set here', env: 'from deployment', unset: 'not set' };
+    var tychronLoaded = null;
+
+    async function loadTychron() {
+      $('tychronSaved').textContent = '';
+      var r = await fetch('/admin/api/tychron');
+      if (r.status === 401) return location.reload();
+      var d = await r.json();
+      if (!r.ok) { $('tychronSaved').textContent = d.error || 'Could not load the Tychron setup.'; return; }
+      tychronLoaded = d;
+      $('cbSms').textContent = d.callbackUrls.sms;
+      $('cbMms').textContent = d.callbackUrls.mms;
+      $('webhookUser').value = d.webhookUser.value;
+      $('webhookPass').value = d.webhookPass.value;
+      $('apiToken').value = '';
+      $('apiToken').placeholder = d.apiToken.set ? 'Saved (ends ' + d.apiToken.hint.slice(1) + ') — type to replace' : 'Not set — replies cannot be sent';
+      $('tokenHint').textContent = d.apiToken.set ? 'Leave blank to keep the saved token.' : '';
+      $('smsUrl').value = d.smsUrl.value;
+      $('mmsUrl').value = d.mmsUrl.value;
+      $('effSms').textContent = 'In use: ' + d.endpoints.smsUrl;
+      $('effMms').textContent = 'In use: ' + d.endpoints.mmsUrl;
+      $('srcWebhookUser').textContent = '(' + SOURCES[d.webhookUser.source] + ')';
+      $('srcWebhookPass').textContent = '(' + SOURCES[d.webhookPass.source] + ')';
+      $('srcApiToken').textContent = '(' + SOURCES[d.apiToken.source] + ')';
+      if (d.error) $('tychronSaved').textContent = 'Showing the last values read; the database did not answer.';
+    }
+
+    $('showPass').onclick = function () {
+      var field = $('webhookPass');
+      field.type = field.type === 'password' ? 'text' : 'password';
+      this.textContent = field.type === 'password' ? 'Show' : 'Hide';
+    };
+    document.querySelectorAll('[data-copy]').forEach(function (button) {
+      button.onclick = async function () {
+        await navigator.clipboard.writeText($(button.dataset.copy).textContent);
+        button.textContent = 'Copied';
+        setTimeout(function () { button.textContent = 'Copy'; }, 1500);
+      };
+    });
+
+    $('tychronForm').onsubmit = async function (event) {
+      event.preventDefault();
+      if (!tychronLoaded) return;
+      var body = {};
+      // Only what changed is sent. A value that came from the deployment and
+      // was left alone is not copied into the database.
+      ['webhookUser', 'webhookPass', 'smsUrl', 'mmsUrl'].forEach(function (key) {
+        var value = $(key).value.trim();
+        if (value !== tychronLoaded[key].value) body[key] = value;
+      });
+      if ($('apiToken').value.trim()) body.apiToken = $('apiToken').value.trim();
+      if (!Object.keys(body).length) { $('tychronSaved').textContent = 'Nothing changed.'; return; }
+      if (('webhookUser' in body || 'webhookPass' in body) &&
+          !confirm('Tychron must be using the same user and password, or its messages will be refused until it is. Save?')) return;
+      var r = await fetch('/admin/api/tychron', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      var d = await r.json();
+      await loadTychron();
+      $('tychronSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+    };
+
+    $('replayRejected').onclick = async function () {
+      this.disabled = true;
+      try {
+        var r = await fetch('/admin/api/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"includeRejected":true}' });
+        var d = await r.json();
+        alert(r.ok ? 'Processed ' + (d.tried || 0) + ': ' + (d.stored || 0) + ' stored, ' + (d.ignored || 0) +
+          ' not storable, ' + (d.failed || 0) + ' still failing.' : (d.error || 'Failed'));
+      } finally { this.disabled = false; refresh(); }
+    };
     $('search').oninput = renderTable;
     $('onlyActive').onchange = renderTable;
 
