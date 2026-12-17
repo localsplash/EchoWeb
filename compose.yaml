@@ -31,6 +31,8 @@ services:
       # The one password for /admin. Changing it signs every admin out.
       ECHOBEAT_ADMIN_PASSWORD: ${ECHOBEAT_ADMIN_PASSWORD:?the /admin password}
       ECHOBEAT_CLIENTS_FILE: /data/clients.csv
+      # The address Tychron posts to, as shown in /admin. Display only.
+      ECHOBEAT_TYCHRON_CALLBACK_URL: ${ECHOBEAT_TYCHRON_CALLBACK_URL:-https://mobileapi.localsplash.com/Messaging/WebhookHandlers/MobileMessages}
       ECHO_SERVICE_BASE_URL: ${ECHO_SERVICE_BASE_URL:-http://echobeat-service-private:8080}
       MEDIA_INTERNAL_BASE_URL: ${MEDIA_INTERNAL_BASE_URL:-http://echobeat-media:8082}
     volumes:

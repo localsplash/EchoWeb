@@ -181,10 +181,7 @@ describe('/admin', () => {
     const cookie = await signIn(app);
     const shown = await request(app).get('/admin/api/tychron').set('Cookie', cookie);
     expect(calls[0].url.href).toBe('http://echo-service.test/api/echobeat/tychron');
-    expect(shown.body.callbackUrls).toEqual({
-      sms: 'https://echobeat.x.tld/v1/tychron/sms',
-      mms: 'https://echobeat.x.tld/v1/tychron/mms',
-    });
+    expect(shown.body.callbackUrl).toBe('https://echobeat.x.tld/Messaging/WebhookHandlers/MobileMessages');
 
     await request(app)
       .put('/admin/api/tychron')

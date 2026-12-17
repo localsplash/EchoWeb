@@ -405,7 +405,10 @@ export function registerEchoBeat(
       res.set('Cache-Control', 'no-store');
       res.status(response.status).json({
         ...data,
-        callbackUrls: { sms: `${base}/v1/tychron/sms`, mms: `${base}/v1/tychron/mms` },
+        // One address for SMS and MMS: the payload says which it is.
+        callbackUrl:
+          config().ECHOBEAT_TYCHRON_CALLBACK_URL.trim() ||
+          `${base}/Messaging/WebhookHandlers/MobileMessages`,
       });
     } catch {
       res.status(502).json({ error: 'EchoService did not answer' });

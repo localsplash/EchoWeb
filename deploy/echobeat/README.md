@@ -33,9 +33,14 @@ a Docker host and proxy network with a standard Echo stack.
    for all four long-running containers to be healthy.
 
 4. Reverse proxy (Nginx Proxy Manager): one host, `echobeat.localsplash.com`,
-   with TLS, forwarding to `echobeat-web:3160`; a custom location
-   `/v1/tychron/` forwarding to `echobeat-service:8080`; and
-   `client_max_body_size 40m;`. [`echobeat.nginx.conf`](echobeat.nginx.conf)
+   with TLS, forwarding to `echobeat-web:3160`, with
+   `client_max_body_size 40m;`. Tychron keeps posting to the legacy address
+   `https://mobileapi.localsplash.com/Messaging/WebhookHandlers/MobileMessages`
+   (one address for SMS and MMS), so that exact path on that hostname must be
+   forwarded, unchanged and with the same body limit, to
+   `echobeat-service:8080` — wherever `mobileapi.localsplash.com` is served
+   today. Leave the rest of that hostname alone. (`/v1/tychron/sms` and `/mms`
+   on `echobeat.localsplash.com` still work if forwarded, but are not needed.) [`echobeat.nginx.conf`](echobeat.nginx.conf)
    is the equivalent plain nginx. Do not expose any other EchoService path.
 
 5. Load the client list: sign in at `/admin`, choose **Replace client list**
@@ -43,11 +48,11 @@ a Docker host and proxy network with a standard Echo stack.
    comma- or tab-separated). The file is validated as a whole and kept on the
    `echobeat-web-data` volume. It is not in any repository.
 
-6. Set up Tychron at `/admin` → **Tychron setup**. The page shows the two
-   callback addresses to enter on the Switch for the client numbers
-   (`https://echobeat.localsplash.com/v1/tychron/sms` and `/mms`, both `POST`),
-   and holds the callback user/password and the API token used to send
-   replies. Values saved there are stored in the database (one carrier
+6. Set up Tychron at `/admin` → **Tychron setup**. The page shows the
+   callback address (the legacy one above, which Tychron already uses) and
+   holds the callback user/password and the API token used to send replies.
+   The user/password must match whatever Tychron presents to the legacy
+   address today; if it presents none, leave both blank. Values saved there are stored in the database (one carrier
    application row named `EchoBeat`), apply without a restart, and can be
    corrected at any time. While the callback user and password are both blank
    the callbacks accept anyone, so set them before pointing Tychron here.
@@ -56,10 +61,10 @@ a Docker host and proxy network with a standard Echo stack.
 
 ```sh
 curl -fsS https://echobeat.localsplash.com/healthz
-# 401: reachable, and refusing callers without the Tychron credentials
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://echobeat.localsplash.com/v1/tychron/sms -d '{}'
-# 204 with the credentials (an empty payload is journalled as "ignored")
-curl -s -o /dev/null -w '%{http_code}\n' -u "$USER:$PASS" -X POST https://echobeat.localsplash.com/v1/tychron/sms -d '{}'
+CB=https://mobileapi.localsplash.com/Messaging/WebhookHandlers/MobileMessages
+# 204: reached EchoService (an empty payload is journalled as "ignored").
+# With a callback user/password set this is 401 without them, 204 with -u.
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$CB" -d '{}'
 ```
 
 Then text one of the client numbers and open its link. `/admin` shows when
