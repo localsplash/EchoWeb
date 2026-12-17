@@ -31,6 +31,9 @@ const envSchema = z.object({
   SETTINGS_SOURCE: z.string().default(''),
   /** Password for /admin. Blank leaves the admin page closed. */
   ECHOBEAT_ADMIN_PASSWORD: z.string().default(''),
+  /** The address Tychron posts SMS and MMS to; shown in /admin. Blank
+   * derives the legacy path on this app's own origin. */
+  ECHOBEAT_TYCHRON_CALLBACK_URL: z.string().default(''),
   /** The client list (business_name, ct_tychron_number, forward_to_number). */
   ECHOBEAT_CLIENTS_FILE: z.string().default('/data/clients.csv'),
 });

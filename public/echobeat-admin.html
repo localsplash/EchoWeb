@@ -92,11 +92,12 @@
     <section id="tychron" role="tabpanel" hidden>
       <div class="card">
         <h2>1. What to enter in Tychron</h2>
-        <p class="muted">On the Switch for the client numbers, set both callbacks to <b>POST</b> to these addresses,
-          with HTTP Basic authentication using the user and password in section 2.</p>
+        <p class="muted">One address receives both SMS and MMS, by <b>POST</b>; the message itself says which it is.
+          This is the address Tychron already uses for these numbers, so it should not need changing there. If Tychron
+          is set to sign in to it (HTTP Basic), section 2 must hold the same user and password; if it is not, leave
+          section 2 blank.</p>
         <dl>
-          <dt>SMS callback</dt><dd><code id="cbSms"></code> <button type="button" data-copy="cbSms">Copy</button></dd>
-          <dt>MMS callback</dt><dd><code id="cbMms"></code> <button type="button" data-copy="cbMms">Copy</button></dd>
+          <dt>Callback (SMS and MMS)</dt><dd><code id="cbUrl"></code> <button type="button" data-copy="cbUrl">Copy</button></dd>
         </dl>
       </div>
 
@@ -293,8 +294,7 @@
       var d = await r.json();
       if (!r.ok) { $('tychronSaved').textContent = d.error || 'Could not load the Tychron setup.'; return; }
       tychronLoaded = d;
-      $('cbSms').textContent = d.callbackUrls.sms;
-      $('cbMms').textContent = d.callbackUrls.mms;
+      $('cbUrl').textContent = d.callbackUrl;
       $('webhookUser').value = d.webhookUser.value;
       $('webhookPass').value = d.webhookPass.value;
       $('apiToken').value = '';
