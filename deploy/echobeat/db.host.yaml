@@ -1,0 +1,7 @@
+# The schema and account jobs from AidaPlatformDB wait for this environment's
+# own MySQL.
+services:
+  echo-migrate:
+    depends_on:
+      echobeat-mysql:
+        condition: service_healthy

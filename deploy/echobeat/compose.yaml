@@ -1,0 +1,55 @@
+# The EchoBeat environment: a copy of this folder with the three checkouts
+# (EchoWeb, EchoService, EchoMedia, each on its EchoBeat branch) cloned inside
+# it and an AidaPlatformDB checkout beside it. See README.md.
+#
+# Unlike a standard Echo environment this one is self-contained: it runs its
+# own MySQL, and has no NocoDB and no Identity. Service definitions belong to
+# each repository; this file adds the database and the host wiring.
+name: echobeat
+include:
+  - path:
+      - EchoWeb/compose.yaml
+      - web.host.yaml
+  - path:
+      - EchoService/compose.yaml
+      - EchoService/compose.proxy.yaml
+      - service.host.yaml
+  - EchoMedia/compose.yaml
+  - path:
+      - ../AidaPlatformDB/echo/compose.yaml
+      - db.host.yaml
+
+services:
+  echobeat-mysql:
+    image: mysql:8.4
+    container_name: echobeat-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ADMIN_PASSWORD:?the MySQL root password}
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks: [echo]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+    name: ${ECHOBEAT_MYSQL_VOLUME:-echobeat-mysql-data}
+
+networks:
+  echo:
+    name: ${ECHO_NETWORK:?the private EchoBeat network}
+    external: true

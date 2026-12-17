@@ -5,7 +5,8 @@ import https from 'https';
 import path from 'path';
 import pinoHttp from 'pino-http';
 import pino from 'pino';
-import { loadConfig, loadEnv, ensureFreshConfig } from './config';
+import { loadConfig, loadEnv, ensureFreshConfig, isEchoBeat } from './config';
+import { registerEchoBeat, echoBeatSession, echoBeatConfigScript } from './echobeat';
 import { SettingsUnavailableError } from './settings';
 import { getDb, DatabaseNotConfiguredError } from './db';
 import { registerMediaRoute } from './media';
@@ -39,6 +40,8 @@ const publicDir = path.join(__dirname, '..', 'public');
 async function resolveSession(
   req: express.Request,
 ): Promise<SessionRow | null> {
+  // EchoBeat: the number in the URL is the session; Identity is not consulted.
+  if (isEchoBeat()) return echoBeatSession(req);
   const token = getSessionIdFromRequest(req);
   if (!token) return null;
   return resolvePlatformSession(
@@ -154,8 +157,9 @@ export function buildApp() {
   });
   const app = express();
 
+  const echoBeat = isEchoBeat();
   // Ahead of the JSON parser: the signature is over the raw body.
-  registerIdentityEventsRoute(app, logger);
+  if (!echoBeat) registerIdentityEventsRoute(app, logger);
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false }));
   app.use(
@@ -209,12 +213,23 @@ export function buildApp() {
           : { error: 'Echo database is unavailable', reason: 'database_unreachable' });
     }
   });
+  // EchoBeat: /admin, and /<number>/… rewritten onto the routes below.
+  const echoBeatRoutes = echoBeat ? registerEchoBeat(app, db, loadConfig) : null;
   registerMediaRoute(app, db, loadConfig, resolveSession);
   app.use(express.static(publicDir, { index: false }));
 
   // Browser config (media URL, UISP plugin URL, which logins are available).
   // Rebuilt per request from the current settings rather than frozen at
   // boot, so a changed settings row reaches the browser too.
+  app.get('/config.js', (_req, res, next) => {
+    if (!echoBeat) return next();
+    res.set('Content-Type', 'application/javascript');
+    res.set('Cache-Control', 'no-cache');
+    res.send(echoBeatConfigScript());
+  });
+  // Past this point every route needs a number in the URL.
+  if (echoBeatRoutes) app.use(echoBeatRoutes.guard);
+
   app.get('/config.js', (_req, res) => {
     const current = loadConfig();
     res.set('Content-Type', 'application/javascript');

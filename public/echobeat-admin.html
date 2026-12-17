@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>EchoBeat admin</title>
+  <link rel="icon" href="/img/echo-favicon.svg" type="image/svg+xml" />
+  <style>
+    * { box-sizing: border-box; }
+    body { font: 14px/1.5 system-ui, sans-serif; color: #0f172a; background: #f8fafc; margin: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      padding: .75rem 1.25rem; background: #fff; border-bottom: 1px solid #e2e8f0; }
+    h1 { font-size: 1rem; margin: 0; }
+    main { max-width: 72rem; margin: 0 auto; padding: 1.25rem; }
+    button, .button { font: inherit; font-weight: 600; border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
+      border-radius: 8px; padding: .375rem .75rem; cursor: pointer; }
+    button:hover, .button:hover { background: #f1f5f9; }
+    button:disabled { opacity: .5; cursor: default; }
+    .status { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+    .tile { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: .75rem 1rem; }
+    .tile b { display: block; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+    .tile span { color: #64748b; font-size: .8125rem; }
+    .tile.warn { border-color: #f59e0b; background: #fffbeb; }
+    .tile.bad { border-color: #dc2626; background: #fef2f2; }
+    .notice { border: 1px solid #f59e0b; background: #fffbeb; border-radius: 10px; padding: .75rem 1rem; margin-bottom: 1rem; }
+    .notice.bad { border-color: #dc2626; background: #fef2f2; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-bottom: .75rem; }
+    [role=tablist] { display: flex; gap: .25rem; }
+    [role=tab] { border-radius: 8px 8px 0 0; border-bottom-color: transparent; }
+    [role=tab][aria-selected=true] { background: #2563eb; border-color: #2563eb; color: #fff; }
+    input[type=search] { font: inherit; padding: .375rem .75rem; border: 1px solid #cbd5e1; border-radius: 8px; width: min(20rem, 100%); }
+    .grow { flex: 1; }
+    .table { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid #f1f5f9; white-space: nowrap; }
+    th { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: #64748b; background: #f8fafc;
+      position: sticky; top: 0; }
+    td.name { white-space: normal; min-width: 14rem; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr:last-child td { border-bottom: 0; }
+    a { color: #1d4ed8; }
+    .badge { display: inline-block; min-width: 1.5rem; text-align: center; border-radius: 999px; padding: 0 .5rem;
+      background: #2563eb; color: #fff; font-weight: 600; }
+    .muted { color: #94a3b8; }
+    .empty { padding: 2rem; text-align: center; color: #64748b; }
+    details { margin-top: 1rem; }
+    summary { cursor: pointer; font-weight: 600; }
+    pre { background: #0f172a; color: #e2e8f0; padding: .75rem; border-radius: 8px; overflow: auto; font-size: .75rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>EchoBeat admin</h1>
+    <form method="post" action="/admin/logout"><button type="submit">Sign out</button></form>
+  </header>
+  <main>
+    <div id="notices"></div>
+    <section class="status" id="status" aria-label="Inbound message status"></section>
+
+    <div class="bar">
+      <div role="tablist">
+        <button role="tab" id="tab-clients" aria-selected="true" aria-controls="panel">Clients</button>
+        <button role="tab" id="tab-unknown" aria-selected="false" aria-controls="panel">Unlisted numbers</button>
+      </div>
+      <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
+      <label id="activeOnly"><input type="checkbox" id="onlyActive" /> Only with messages</label>
+      <span class="grow"></span>
+      <span class="muted" id="updated"></span>
+      <button id="replay" title="Process any inbound messages that have not reached the database">Retry unprocessed</button>
+      <label class="button">Replace client list<input type="file" id="upload" accept=".csv,text/csv" hidden /></label>
+    </div>
+
+    <div class="table" id="panel" role="tabpanel"></div>
+
+    <details>
+      <summary>Messages that were received but not stored</summary>
+      <p class="muted">Calls EchoService acknowledged or refused without storing a message: not JSON, an unknown
+        payload type, or failed webhook authentication. Each one is kept in the inbound journal on the server.</p>
+      <pre id="problems">None.</pre>
+    </details>
+  </main>
+
+  <script>
+    var state = { tab: 'clients', overview: null, inbound: null };
+    var $ = function (id) { return document.getElementById(id); };
+
+    function el(tag, props, children) {
+      var node = document.createElement(tag);
+      Object.assign(node, props || {});
+      (children || []).forEach(function (child) {
+        node.append(child instanceof Node ? child : document.createTextNode(child));
+      });
+      return node;
+    }
+    function phone(n) {
+      var m = /^1(\d{3})(\d{3})(\d{4})$/.exec(n);
+      return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : n;
+    }
+    function when(value) {
+      if (!value) return '—';
+      var d = new Date(value);
+      return isNaN(d) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    }
+    function notice(text, bad) {
+      $('notices').append(el('div', { className: 'notice' + (bad ? ' bad' : ''), textContent: text }));
+    }
+
+    function renderStatus() {
+      var box = $('status');
+      box.replaceChildren();
+      var tile = function (value, label, tone) {
+        box.append(el('div', { className: 'tile' + (tone ? ' ' + tone : '') }, [el('b', {}, [String(value)]), el('span', {}, [label])]));
+      };
+      var o = state.overview, i = state.inbound;
+      if (o) {
+        tile(o.clients.length, 'client numbers');
+        tile(o.clients.reduce(function (n, c) { return n + c.inbound; }, 0), 'inbound messages stored');
+        tile(o.unknown.length, 'unlisted numbers with messages', o.unknown.length ? 'warn' : '');
+      }
+      if (i && i.journal) {
+        var tychron = (i.webhooks.providers || []).find(function (p) { return p.provider === 'tychron'; }) || {};
+        tile(tychron.lastAt ? when(tychron.lastAt) : 'never', 'last call from Tychron (since restart)', tychron.lastAt ? '' : 'warn');
+        tile(i.journal.pending, 'waiting to be stored', i.journal.pending ? 'bad' : '');
+        tile(i.journal.sinceStart.rejected + i.journal.sinceStart.ignored, 'received but not stored (since restart)',
+          i.journal.sinceStart.rejected + i.journal.sinceStart.ignored ? 'warn' : '');
+        $('problems').textContent = i.journal.recentProblems.length
+          ? i.journal.recentProblems.map(function (p) { return p.at + '  ' + (p.route || '') + '  ' + p.status; }).join('\n')
+          : 'None since EchoService last started.';
+      }
+    }
+
+    function renderTable() {
+      var o = state.overview;
+      if (!o) return;
+      $('tab-clients').textContent = 'Clients (' + o.clients.length + ')';
+      $('tab-unknown').textContent = 'Unlisted numbers (' + o.unknown.length + ')';
+      var clientsTab = state.tab === 'clients';
+      $('activeOnly').hidden = !clientsTab;
+      var query = $('search').value.trim().toLowerCase();
+      var digits = query.replace(/\D/g, '');
+      var rows = (clientsTab ? o.clients : o.unknown).filter(function (row) {
+        if (clientsTab && $('onlyActive').checked && !row.total) return false;
+        if (!query) return true;
+        var number = clientsTab ? row.trackingNumber : row.number;
+        return (clientsTab && row.businessName.toLowerCase().includes(query)) ||
+          (digits && (number.includes(digits) || (clientsTab && row.forwardToNumber.includes(digits))));
+      });
+      if (clientsTab) rows.sort(function (a, b) {
+        return String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.businessName.localeCompare(b.businessName);
+      });
+
+      var head = clientsTab
+        ? ['Business', 'Tracking number', 'Forwards to', 'Messages', 'Unread', 'Last message']
+        : ['Number messaged', 'Messages', 'Unread', 'Last message'];
+      var numeric = { Messages: 1, Unread: 1 };
+      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) {
+        return el('th', { className: numeric[h] ? 'num' : '', scope: 'col' }, [h]);
+      }))])]);
+      var body = el('tbody');
+      rows.forEach(function (row) {
+        var number = clientsTab ? row.trackingNumber : row.number;
+        var link = el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [phone(number)]);
+        var unread = row.unread ? el('span', { className: 'badge' }, [String(row.unread)]) : el('span', { className: 'muted' }, ['0']);
+        var cells = clientsTab
+          ? [el('td', { className: 'name' }, [el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [row.businessName])]),
+             el('td', {}, [link]), el('td', {}, [phone(row.forwardToNumber)])]
+          : [el('td', {}, [link])];
+        cells.push(el('td', { className: 'num' }, [String(row.total)]), el('td', { className: 'num' }, [unread]), el('td', {}, [when(row.lastAt)]));
+        body.append(el('tr', {}, cells));
+      });
+      table.append(body);
+      var panel = $('panel');
+      panel.replaceChildren(rows.length ? table : el('div', { className: 'empty' }, [
+        clientsTab
+          ? (o.clients.length ? 'No clients match.' : 'No client list is loaded. Use “Replace client list” to upload the CSV.')
+          : 'No messages have arrived for a number outside the client list.',
+      ]));
+    }
+
+    async function refresh() {
+      try {
+        var responses = await Promise.all([fetch('/admin/api/overview'), fetch('/admin/api/inbound')]);
+        if (responses[0].status === 401) return location.reload();
+        $('notices').replaceChildren();
+        if (responses[0].ok) state.overview = await responses[0].json();
+        else notice('The message database could not be read. Inbound messages are still being journalled by EchoService.', true);
+        state.inbound = responses[1].ok ? await responses[1].json() : null;
+        if (!state.inbound) notice('EchoService did not answer the status check.', true);
+        if (state.overview && state.overview.clientList.fault) notice(state.overview.clientList.fault + '.');
+        if (state.inbound && state.inbound.journal.fault) notice('The inbound journal cannot be written: ' + state.inbound.journal.fault, true);
+        renderStatus();
+        renderTable();
+        $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      } catch (error) {
+        $('notices').replaceChildren();
+        notice('Could not refresh: ' + error.message, true);
+      }
+    }
+
+    ['clients', 'unknown'].forEach(function (name) {
+      $('tab-' + name).onclick = function () {
+        state.tab = name;
+        $('tab-clients').setAttribute('aria-selected', String(name === 'clients'));
+        $('tab-unknown').setAttribute('aria-selected', String(name === 'unknown'));
+        renderTable();
+      };
+    });
+    $('search').oninput = renderTable;
+    $('onlyActive').onchange = renderTable;
+
+    $('replay').onclick = async function () {
+      this.disabled = true;
+      try {
+        var r = await fetch('/admin/api/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        var data = await r.json();
+        alert(r.ok ? 'Retried ' + (data.tried || 0) + ': ' + (data.stored || 0) + ' stored, ' + (data.ignored || 0) +
+          ' not storable, ' + (data.failed || 0) + ' still failing.' : (data.error || 'Retry failed'));
+      } finally {
+        this.disabled = false;
+        refresh();
+      }
+    };
+
+    $('upload').onchange = async function () {
+      var file = this.files[0];
+      this.value = '';
+      if (!file || !confirm('Replace the whole client list with "' + file.name + '"?')) return;
+      var r = await fetch('/admin/api/clients', { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: await file.text() });
+      var data = await r.json();
+      alert(r.ok ? 'Client list replaced: ' + data.count + ' numbers.' : 'Not replaced.\n\n' + (data.errors || [data.error]).join('\n'));
+      refresh();
+    };
+
+    refresh();
+    setInterval(refresh, 30000);
+  </script>
+</body>
+</html>
