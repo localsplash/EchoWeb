@@ -10,7 +10,9 @@ settings from the environment and uses neither NocoDB nor Identity:
   number must be on the client list; the link is the only credential.
 - `/admin` takes `ECHOBEAT_ADMIN_PASSWORD` and lists every client number, the
   numbers outside the list that received messages, and EchoService's inbound
-  status. It is also where the client list CSV is uploaded.
+  status. It is also where the client list CSV is uploaded and where the
+  Tychron setup (callback addresses, callback user/password, API token) is
+  shown and edited.
 - Messages and conversations cannot be deleted.
 
 The code is in [`src/echobeat.ts`](src/echobeat.ts); deployment is in
