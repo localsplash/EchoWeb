@@ -81,6 +81,8 @@
     button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
     button.primary:hover { background: #1d4ed8; }
     details { margin-top: 1rem; }
+    td details { margin-top: .25rem; }
+    pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 40rem; font-size: .75rem; margin: .25rem 0 0; }
     summary { cursor: pointer; font-weight: 600; }
     pre { background: #0f172a; color: #e2e8f0; padding: .75rem; border-radius: 8px; overflow: auto; font-size: .75rem; }
   </style>
@@ -103,6 +105,7 @@
         <button role="tab" id="tab-tychron" aria-selected="false" aria-controls="tychron">Tychron setup</button>
         <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam settings</button>
         <button role="tab" id="tab-forwarding" aria-selected="false" aria-controls="forwarding">Forwarding</button>
+        <button role="tab" id="tab-formfills" aria-selected="false" aria-controls="formfills">Form fills</button>
         <button role="tab" id="tab-bandwidth" aria-selected="false" aria-controls="bandwidth">Bandwidth</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
@@ -267,6 +270,34 @@
       </form>
 
       <div class="table" id="fwdTable"></div>
+    </section>
+
+    <section id="formfills" role="tabpanel" hidden>
+      <div class="card">
+        <h2>How it works</h2>
+        <p class="muted">Every website form submission Duda sends is listed here. The site's own contact number (from the
+          site, not the form) is looked up on the client list; for a client, the message text goes through the spam check,
+          and a lead that is not spam is texted once from the tracking number to the client's forward-to number, starting
+          <code id="ffPrefix"></code>. Lines with no value are left out, and a submission with no name, phone, email or
+          message is not texted.</p>
+        <p class="muted" id="ffStatus"></p>
+      </div>
+
+      <form class="card" id="ffForm">
+        <h2>Form fill forwarding</h2>
+        <p class="row">
+          <label><input type="radio" name="ffMode" value="off" /> Off</label>
+          <label><input type="radio" name="ffMode" value="dry-run" /> Dry run <span class="muted">(match and check, record what would be sent, send nothing)</span></label>
+          <label><input type="radio" name="ffMode" value="on" /> On</label>
+        </p>
+        <p class="row">
+          <button type="submit" class="primary">Save</button>
+          <span id="ffSaved" class="muted" role="status"></span>
+        </p>
+        <p class="muted">Turning it on from Off does not text submissions that arrived while it was off.</p>
+      </form>
+
+      <div class="table" id="ffTable"></div>
     </section>
 
     <p id="activityMore" hidden><button type="button" id="activityMoreButton">Show older</button> <span class="muted" id="activityNote"></span></p>
@@ -513,16 +544,17 @@
       }
     }
 
-    var TABS = ['clients', 'unknown', 'spammsgs', 'activity', 'tychron', 'spam', 'forwarding', 'bandwidth'];
+    var TABS = ['clients', 'unknown', 'spammsgs', 'activity', 'tychron', 'spam', 'forwarding', 'formfills', 'bandwidth'];
     TABS.forEach(function (name) {
       $('tab-' + name).onclick = function () {
         TABS.forEach(function (other) {
           $('tab-' + other).setAttribute('aria-selected', String(other === name));
         });
-        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding' || name === 'bandwidth';
+        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding' || name === 'formfills' || name === 'bandwidth';
         $('tychron').hidden = name !== 'tychron';
         $('spamcheck').hidden = name !== 'spam';
         $('forwarding').hidden = name !== 'forwarding';
+        $('formfills').hidden = name !== 'formfills';
         $('bandwidth').hidden = name !== 'bandwidth';
         $('panel').hidden = setup;
         $('search').hidden = setup;
@@ -532,6 +564,7 @@
         $('search').placeholder = name === 'activity' ? 'Search name, number or IP' : 'Search name or number';
         if (name === 'spam') return loadSpam();
         if (name === 'forwarding') return loadForwarding();
+        if (name === 'formfills') return loadFormFills();
         if (name === 'bandwidth') return loadBandwidth();
         if (setup) return loadTychron();
         state.tab = name;
@@ -824,6 +857,102 @@
       var d = await r.json();
       await loadForwarding();
       $('fwdSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
+    };
+
+    /* ── Form fills (Duda) ── */
+    var FF_STATUS = {
+      new: 'Received', unmatched: 'Not a client', empty: 'No lead details', spam: 'Spam', skipped: 'Not texted',
+      sending: 'Sending', sent: 'Texted', retry: 'Will retry', failed: 'Failed', 'dry-run': 'Dry run (not sent)',
+    };
+    var FF_SPAM = { clean: 'not spam', spam: 'spam', unjudged: 'could not be checked', 'no-text': 'no message to check', off: 'check off' };
+    var ffLoaded = null;
+
+    async function loadFormFills() {
+      var r = await fetch('/admin/api/formfills');
+      if (r.status === 401) return location.reload();
+      var d = await r.json();
+      if (!r.ok) { $('ffStatus').textContent = d.error || 'Could not load form fills.'; return; }
+      ffLoaded = d;
+      $('ffPrefix').textContent = d.prefix;
+      document.querySelectorAll('input[name=ffMode]').forEach(function (input) { input.checked = input.value === d.mode; });
+      var lines = [];
+      if (!d.ready) lines.push('The form-fill table has not been created: run ./deploy.sh again so the echobeat-migrate job runs.');
+      if (!d.configured.secret) lines.push('DUDA_WEBHOOK_SECRET is not set: Duda\'s calls are refused.');
+      if (!d.configured.dudaApi) lines.push('DUDA_API_USER / DUDA_API_PASSWORD are not set: site numbers cannot be looked up.');
+      lines.push('Now: ' + ({ off: 'Off', 'dry-run': 'Dry run', on: 'On' })[d.mode] + (d.mode !== 'off' && d.since ? ', for submissions since ' + when(d.since) : '') + '.');
+      if (d.clientList.fault) lines.push(d.clientList.fault + '.');
+      else lines.push('Client list: ' + d.clientList.count + ' numbers.');
+      lines.push(d.spamCheckActive ? 'The spam check is running: each lead waits for its verdict.' : 'The spam check is not running: leads are texted without it.');
+      var s = d.status.sinceStart;
+      lines.push(d.status.lastCallAt
+        ? 'Since EchoService started: ' + s.calls + ' call(s) from Duda, ' + s.stored + ' stored, ' + s.duplicate + ' repeated, ' +
+          s.refused + ' refused, ' + s.failed + ' not stored. Last call: ' + when(d.status.lastCallAt) + '.'
+        : 'Duda has not called since EchoService started.');
+      var c = d.counts || {};
+      var total = Object.keys(c).reduce(function (sum, k) { return sum + c[k]; }, 0);
+      lines.push('Last 24 hours: ' + total + ' received, ' + (c.sent || 0) + ' texted, ' + (c.spam || 0) + ' spam, ' +
+        (c.unmatched || 0) + ' not a client, ' + (c.failed || 0) + ' failed.');
+      if (d.status.lastError) lines.push('Last error (' + when(d.status.lastErrorAt) + '): ' + d.status.lastError);
+      $('ffStatus').textContent = lines.join(' ');
+      renderFormFills();
+    }
+
+    function renderFormFills() {
+      var rows = (ffLoaded && ffLoaded.recent) || [];
+      if (!rows.length) return $('ffTable').replaceChildren(el('div', { className: 'empty' }, ['No form submissions yet.']));
+      var head = ['Received', 'Site', 'Site number', 'Client', 'Lead', 'Spam', 'Status', ''];
+      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) { return el('th', { scope: 'col' }, [h]); }))])]);
+      var body = el('tbody');
+      rows.forEach(function (row) {
+        var action = el('td');
+        if (['failed', 'sending'].indexOf(row.status) >= 0) {
+          var button = el('button', { type: 'button', textContent: 'Retry', title: 'Send this lead again' });
+          button.onclick = async function () {
+            if (row.status !== 'failed' && !confirm('This lead may already have reached ' + phone(row.forwardTo) + '. Send it again?')) return;
+            button.disabled = true;
+            var r = await fetch('/admin/api/formfills/' + row.id + '/retry', { method: 'POST' });
+            var d = await r.json();
+            if (!r.ok) alert(d.error || 'Could not retry.');
+            setTimeout(loadFormFills, 2000);
+          };
+          action.append(button);
+        }
+        var lead = row.lead || {};
+        var leadCell = el('td', {}, [[lead.name, lead.phone, lead.email].filter(Boolean).join(' · ') || '—']);
+        if (lead.message) leadCell.append(el('div', { className: 'muted' }, [lead.message.length > 140 ? lead.message.slice(0, 139) + '…' : lead.message]));
+        var raw = el('details', {}, [el('summary', {}, ['Duda payload']),
+          el('pre', { className: 'raw' }, [JSON.stringify(row.payload, null, 2)])]);
+        leadCell.append(raw);
+        var label = FF_STATUS[row.status] || row.status;
+        var status = el('td', { className: 'name' }, [label]);
+        if (row.detail && row.detail.toLowerCase() !== label.toLowerCase()) status.append(el('div', { className: 'muted' }, [row.detail]));
+        var clientCell = el('td', { className: 'name' });
+        if (row.number) {
+          clientCell.append(el('a', { href: '/' + row.number, target: '_blank', rel: 'noopener' }, [row.businessName || phone(row.number)]));
+          if (row.forwardTo) clientCell.append(el('div', { className: 'muted' }, ['to ' + phone(row.forwardTo)]));
+        } else clientCell.append('—');
+        body.append(el('tr', {}, [
+          el('td', {}, [when(row.receivedAt)]),
+          el('td', {}, [row.domain || row.site, el('div', { className: 'muted' }, [row.site])]),
+          el('td', {}, [row.sitePhone || '—']),
+          clientCell, leadCell,
+          el('td', {}, [FF_SPAM[row.spam] || '—']),
+          status, action,
+        ]));
+      });
+      table.append(body);
+      $('ffTable').replaceChildren(table);
+    }
+
+    $('ffForm').onsubmit = async function (event) {
+      event.preventDefault();
+      var chosen = document.querySelector('input[name=ffMode]:checked');
+      if (!chosen || !ffLoaded || chosen.value === ffLoaded.mode) { $('ffSaved').textContent = 'Nothing changed.'; return; }
+      if (chosen.value === 'on' && !confirm('Turn form fill forwarding on? Clients will get a text for every new website lead that is not spam.')) return;
+      var r = await fetch('/admin/api/formfills', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: chosen.value }) });
+      var d = await r.json();
+      await loadFormFills();
+      $('ffSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     $('replayRejected').onclick = async function () {
