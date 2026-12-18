@@ -124,6 +124,21 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST \
   https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthMessages -d '[]'
 ```
 
+## Activity log
+
+`/admin` → **Activity** lists, newest first, every client page opened, every
+link tried for a number that is not on the list, messages sent and spam
+decisions made from client pages, admin sign-ins (including failed ones) and
+every change made in `/admin` (which fields changed, never their values). Each
+entry has the time, the visitor's IP address and their device and browser. An
+admin opening a client page is recorded as the admin, not the client. The
+Clients tab's **Last opened** column shows when each client last opened their
+page. Refreshes of an open page are not recorded.
+
+The log is one file per month, `activity/activity-YYYY-MM.ndjson`, on the
+`echobeat-web-data` volume, kept indefinitely. Visitor addresses come from the
+reverse proxy's `X-Forwarded-For`, trusted only from private networks.
+
 ## How messages are kept
 
 EchoService appends every Tychron and Bandwidth request to

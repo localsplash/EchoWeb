@@ -158,6 +158,10 @@ export function buildApp() {
   const app = express();
 
   const echoBeat = isEchoBeat();
+  // EchoBeat logs who opens its pages, so it needs the visitor's address that
+  // the reverse proxy forwards, not the proxy's own. Trusted only from private
+  // networks (the Docker network the proxy reaches this app on).
+  if (echoBeat) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
   // Ahead of the JSON parser: the signature is over the raw body.
   if (!echoBeat) registerIdentityEventsRoute(app, logger);
   app.use(express.json({ limit: '1mb' }));
