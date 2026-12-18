@@ -80,6 +80,7 @@
         <button role="tab" id="tab-spammsgs" aria-selected="false" aria-controls="panel">Spam</button>
         <button role="tab" id="tab-tychron" aria-selected="false" aria-controls="tychron">Tychron setup</button>
         <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam settings</button>
+        <button role="tab" id="tab-forwarding" aria-selected="false" aria-controls="forwarding">Forwarding</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
       <label id="activeOnly"><input type="checkbox" id="onlyActive" /> Only with messages</label>
@@ -182,6 +183,34 @@
           <input id="spamSample" value="We can get your business on the first page of Google. Reply YES for a free audit." /></label></div>
         <p class="row"><button type="submit">Check this message</button> <span id="spamTestResult" role="status"></span></p>
       </form>
+    </section>
+
+    <section id="forwarding" role="tabpanel" hidden>
+      <div class="card">
+        <h2>How it works</h2>
+        <p class="muted">Each message a lead sends to a client number is announced to that client's forward-to number by
+          one text from the tracking number: <code id="fwdText"></code>. The message itself is not sent on. Nothing is
+          sent for spam (the sender is flagged, or the spam check said so), and while the spam check is running a message
+          waits for its verdict first. Numbers not on the client list, and texts from the client's own forward-to phone,
+          are not announced. Each message is announced once.</p>
+        <p class="muted" id="fwdStatus"></p>
+      </div>
+
+      <form class="card" id="fwdForm">
+        <h2>Forwarding</h2>
+        <p class="row">
+          <label><input type="radio" name="fwdMode" value="off" /> Off</label>
+          <label><input type="radio" name="fwdMode" value="dry-run" /> Dry run <span class="muted">(record what would be sent, send nothing)</span></label>
+          <label><input type="radio" name="fwdMode" value="on" /> On</label>
+        </p>
+        <p class="row">
+          <button type="submit" class="primary">Save</button>
+          <span id="fwdSaved" class="muted" role="status"></span>
+        </p>
+        <p class="muted">Turning it on from Off does not announce messages that arrived while it was off.</p>
+      </form>
+
+      <div class="table" id="fwdTable"></div>
     </section>
 
     <details>
@@ -366,18 +395,21 @@
       }
     }
 
-    ['clients', 'unknown', 'spammsgs', 'tychron', 'spam'].forEach(function (name) {
+    var TABS = ['clients', 'unknown', 'spammsgs', 'tychron', 'spam', 'forwarding'];
+    TABS.forEach(function (name) {
       $('tab-' + name).onclick = function () {
-        ['clients', 'unknown', 'spammsgs', 'tychron', 'spam'].forEach(function (other) {
+        TABS.forEach(function (other) {
           $('tab-' + other).setAttribute('aria-selected', String(other === name));
         });
-        var setup = name === 'tychron' || name === 'spam';
+        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding';
         $('tychron').hidden = name !== 'tychron';
         $('spamcheck').hidden = name !== 'spam';
+        $('forwarding').hidden = name !== 'forwarding';
         $('panel').hidden = setup;
         $('search').hidden = setup;
         $('activeOnly').hidden = setup || name !== 'clients';
         if (name === 'spam') return loadSpam();
+        if (name === 'forwarding') return loadForwarding();
         if (setup) return loadTychron();
         state.tab = name;
         renderTable();
@@ -497,6 +529,80 @@
         body: JSON.stringify({ text: $('spamSample').value }) });
       var d = await r.json();
       $('spamTestResult').textContent = r.ok ? (d.verdict === 1 ? 'Spam (1)' : 'Not spam (0)') : ('Failed: ' + (d.error || r.status));
+    };
+
+    /* ── Forwarding ── */
+    var FWD_STATUS = {
+      sending: 'Sending', sent: 'Sent', delivered: 'Delivered', undelivered: 'Not delivered',
+      retry: 'Will retry', failed: 'Failed', 'dry-run': 'Dry run (not sent)',
+    };
+    var fwdLoaded = null;
+
+    async function loadForwarding() {
+      var r = await fetch('/admin/api/forwarding');
+      if (r.status === 401) return location.reload();
+      var d = await r.json();
+      if (!r.ok) { $('fwdStatus').textContent = d.error || 'Could not load forwarding.'; return; }
+      fwdLoaded = d;
+      $('fwdText').textContent = d.text;
+      document.querySelectorAll('input[name=fwdMode]').forEach(function (input) { input.checked = input.value === d.mode; });
+      var lines = [];
+      if (!d.ready) lines.push('The forwarding table has not been created: run ./deploy.sh again so the echobeat-migrate job runs.');
+      lines.push('Now: ' + ({ off: 'Off', 'dry-run': 'Dry run', on: 'On' })[d.mode] + (d.mode !== 'off' && d.since ? ', for messages since ' + when(d.since) : '') + '.');
+      if (d.clientList.fault) lines.push(d.clientList.fault + '. Nothing is forwarded until EchoService can read the client list.');
+      else lines.push('Client list: ' + d.clientList.count + ' numbers.');
+      lines.push(d.spamCheckActive ? 'The spam check is running, so each message waits for its verdict.' : 'The spam check is not running: only senders already flagged as spam are held back.');
+      if (d.status.waitingForSpamCheck) lines.push(d.status.waitingForSpamCheck + ' message(s) waiting for the spam check.');
+      var c = d.counts || {};
+      lines.push('Last 24 hours: ' + ((c.sent || 0) + (c.delivered || 0) + (c.undelivered || 0)) + ' sent (' + (c.delivered || 0) + ' delivered, ' +
+        (c.undelivered || 0) + ' not delivered), ' + (c.failed || 0) + ' failed, ' + (c.retry || 0) + ' waiting to retry.');
+      if (d.status.lastError) lines.push('Last error (' + when(d.status.lastErrorAt) + '): ' + d.status.lastError);
+      $('fwdStatus').textContent = lines.join(' ');
+      renderForwards();
+    }
+
+    function renderForwards() {
+      var rows = (fwdLoaded && fwdLoaded.recent) || [];
+      if (!rows.length) return $('fwdTable').replaceChildren(el('div', { className: 'empty' }, ['Nothing forwarded yet.']));
+      var head = ['Received', 'Client', 'From', 'Sent to', 'Status', ''];
+      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) { return el('th', { scope: 'col' }, [h]); }))])]);
+      var body = el('tbody');
+      rows.forEach(function (row) {
+        var action = el('td');
+        if (['failed', 'undelivered', 'sending'].indexOf(row.status) >= 0) {
+          var button = el('button', { type: 'button', textContent: 'Retry', title: 'Send this alert again' });
+          button.onclick = async function () {
+            if (row.status !== 'failed' && !confirm('This alert may already have reached ' + phone(row.forwardTo) + '. Send it again?')) return;
+            button.disabled = true;
+            var r = await fetch('/admin/api/forwarding/' + row.iMessageId + '/retry', { method: 'POST' });
+            var d = await r.json();
+            if (!r.ok) alert(d.error || 'Could not retry.');
+            setTimeout(loadForwarding, 2000);
+          };
+          action.append(button);
+        }
+        var label = FWD_STATUS[row.status] || row.status;
+        var status = el('td', { className: 'name' }, [label]);
+        if (row.detail && row.detail.toLowerCase() !== label.toLowerCase()) status.append(el('div', { className: 'muted' }, [row.detail]));
+        body.append(el('tr', {}, [
+          el('td', {}, [when(row.receivedAt)]),
+          el('td', { className: 'name' }, [el('a', { href: '/' + row.number, target: '_blank', rel: 'noopener' }, [row.businessName || phone(row.number)])]),
+          el('td', {}, [phone(row.from)]), el('td', {}, [phone(row.forwardTo)]), status, action,
+        ]));
+      });
+      table.append(body);
+      $('fwdTable').replaceChildren(table);
+    }
+
+    $('fwdForm').onsubmit = async function (event) {
+      event.preventDefault();
+      var chosen = document.querySelector('input[name=fwdMode]:checked');
+      if (!chosen || !fwdLoaded || chosen.value === fwdLoaded.mode) { $('fwdSaved').textContent = 'Nothing changed.'; return; }
+      if (chosen.value === 'on' && !confirm('Turn forwarding on? Clients will get a text for every new lead message.')) return;
+      var r = await fetch('/admin/api/forwarding', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: chosen.value }) });
+      var d = await r.json();
+      await loadForwarding();
+      $('fwdSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
     };
 
     $('replayRejected').onclick = async function () {

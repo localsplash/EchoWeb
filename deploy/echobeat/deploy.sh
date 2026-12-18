@@ -34,7 +34,10 @@ if ! docker network inspect "$network" >/dev/null 2>&1; then
   docker network create --subnet "$subnet" "$network" >/dev/null
   echo "created network $network ($subnet)"
 fi
-for volume in "$(value ECHO_MEDIA_VOLUME)" "$(value ECHO_SERVICE_LOGS_VOLUME)"; do
+# EchoWeb's data volume (the client list) is also mounted into EchoService for
+# forwarding, where it is external, so it has to exist before the first `up`.
+data_volume=$(value ECHOBEAT_DATA_VOLUME); data_volume=${data_volume:-echobeat-web-data}
+for volume in "$(value ECHO_MEDIA_VOLUME)" "$(value ECHO_SERVICE_LOGS_VOLUME)" "$data_volume"; do
   docker volume inspect "$volume" >/dev/null 2>&1 || { docker volume create "$volume" >/dev/null; echo "created volume $volume"; }
 done
 

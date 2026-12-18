@@ -1,8 +1,21 @@
 # EchoService is deliberately NOT gated on the database jobs: it journals
 # inbound messages to disk before it needs MySQL, so it should be accepting
 # Tychron's webhooks as early as possible and replay once the database is up.
+#
+# Forwarding reads the client list EchoWeb keeps (clients.json, beside the
+# uploaded CSV) from EchoWeb's data volume, mounted read-only. deploy.sh
+# creates the volume on a fresh host, so it can be external here.
 services:
   echobeat-service:
     depends_on:
       echobeat-mysql:
         condition: service_started
+    environment:
+      ECHOBEAT_CLIENTS_JSON: /clients/clients.json
+    volumes:
+      - clients:/clients:ro
+
+volumes:
+  clients:
+    name: ${ECHOBEAT_DATA_VOLUME:-echobeat-web-data}
+    external: true
