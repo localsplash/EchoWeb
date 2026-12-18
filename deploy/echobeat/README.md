@@ -1,7 +1,8 @@
 # EchoBeat environment
 
 A temporary, self-contained deployment that receives Tychron SMS/MMS for a
-fixed list of client tracking numbers and lets each client read and answer
+fixed list of client tracking numbers, and Bandwidth SMS/MMS for two more
+(8776356225 and 9512214111), and lets each client read and answer
 them at `https://echobeat.localsplash.com/<their tracking number>` (10 digits,
 or 11 with the leading 1).
 
@@ -46,6 +47,11 @@ a Docker host and proxy network with a standard Echo stack.
    today. Leave the rest of that hostname alone. (`/v1/tychron/sms` and `/mms`
    on `echobeat.localsplash.com` still work if forwarded, but are not needed.) [`echobeat.nginx.conf`](echobeat.nginx.conf)
    is the equivalent plain nginx. Do not expose any other EchoService path.
+
+   Bandwidth keeps posting to the legacy addresses
+   `https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthMessages`
+   (inbound) and `/BandwidthDeliveryReceipts` (status): forward those two
+   exact paths on that hostname to `echobeat-service:8080` too, the same way.
 
 5. Load the client list: sign in at `/admin`, choose **Replace client list**
    and upload the CSV (`business_name, ct_tychron_number, forward_to_number`;
@@ -97,12 +103,33 @@ Set the Gemini API key at `/admin` → **Spam settings** (or `GEMINI_API_KEY` in
 Google, never phone numbers. Use a paid-tier key: on Google's free tier,
 submitted content may be used to improve their products.
 
+## Bandwidth numbers
+
+`ECHOBEAT_BANDWIDTH_NUMBERS` (default `18776356225,19512214111`) names the
+client numbers on Bandwidth. Each has its page at
+`https://echobeat.localsplash.com/<number>`, with or without a client-list
+row, and receives, replies and sends forwards through Bandwidth with the
+`BANDWIDTH_*` account in `.env`; every other number uses Tychron. Their
+forwarding needs a client-list row with a `forward_to_number`, as for any
+client. `/admin` → **Bandwidth** shows the numbers, the two callback
+addresses, which settings are set (never the values) and when Bandwidth last
+called. These settings are only in `.env`: change them there and run
+`./deploy.sh`.
+
+Check the callbacks after the proxy change: with a callback user/password set,
+an unauthenticated POST answers 401.
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthMessages -d '[]'
+```
+
 ## How messages are kept
 
-EchoService appends every Tychron request to
+EchoService appends every Tychron and Bandwidth request to
 `/var/log/echo/inbound/journal-YYYY-MM-DD.ndjson` on the
 `echobeat-service-logs` volume, fsynced, before authentication, parsing or the
-database. If the database write fails it answers `503` (Tychron redelivers) and
+database. If the database write fails it answers `503` (the carrier redelivers) and
 retries from the journal every minute and at start. **Retry unprocessed** in
 `/admin` does the same on demand. Messages to numbers outside the client list
 are stored like any other and appear under **Unlisted numbers**.

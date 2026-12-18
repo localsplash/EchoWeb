@@ -36,6 +36,9 @@ const envSchema = z.object({
   ECHOBEAT_TYCHRON_CALLBACK_URL: z.string().default(''),
   /** The client list (business_name, ct_tychron_number, forward_to_number). */
   ECHOBEAT_CLIENTS_FILE: z.string().default('/data/clients.csv'),
+  /** Client numbers on Bandwidth (comma-separated): always openable at
+   * /<number>, whatever the client list holds. */
+  ECHOBEAT_BANDWIDTH_NUMBERS: z.string().default(''),
 });
 
 /** EchoBeat mode: environment settings, access by client number, /admin. */

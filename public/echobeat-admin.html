@@ -81,6 +81,7 @@
         <button role="tab" id="tab-tychron" aria-selected="false" aria-controls="tychron">Tychron setup</button>
         <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam settings</button>
         <button role="tab" id="tab-forwarding" aria-selected="false" aria-controls="forwarding">Forwarding</button>
+        <button role="tab" id="tab-bandwidth" aria-selected="false" aria-controls="bandwidth">Bandwidth</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
       <label id="activeOnly"><input type="checkbox" id="onlyActive" /> Only with messages</label>
@@ -185,6 +186,26 @@
       </form>
     </section>
 
+    <section id="bandwidth" role="tabpanel" hidden>
+      <div class="card">
+        <h2>Bandwidth numbers</h2>
+        <p class="muted">These numbers receive and reply through Bandwidth; every other number uses Tychron. Each has its
+          own page, whatever the client list holds. To forward their leads, add them to the client list with a forward-to
+          number. The list is set by <code>ECHOBEAT_BANDWIDTH_NUMBERS</code> in the deployment.</p>
+        <div id="bwNumbers"></div>
+        <h2>What Bandwidth posts to</h2>
+        <p class="muted">The addresses Bandwidth's application already uses, by <b>POST</b>. They should not need changing
+          there.</p>
+        <dl>
+          <dt>Inbound callback</dt><dd><code id="bwInbound"></code></dd>
+          <dt>Status callback</dt><dd><code id="bwStatus"></code></dd>
+        </dl>
+        <h2>Deployment settings <span class="muted">(in .env, applied by ./deploy.sh)</span></h2>
+        <dl id="bwAccount"></dl>
+        <p class="muted" id="bwActivity" role="status"></p>
+      </div>
+    </section>
+
     <section id="forwarding" role="tabpanel" hidden>
       <div class="card">
         <h2>How it works</h2>
@@ -237,10 +258,21 @@
       var m = /^1(\d{3})(\d{3})(\d{4})$/.exec(n);
       return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : n;
     }
+    /* Every time on this page is Pacific (PST/PDT), whatever this computer is set to. */
+    var PACIFIC = 'America/Los_Angeles';
+    function zone(d) {
+      var part = new Intl.DateTimeFormat('en-US', { timeZone: PACIFIC, timeZoneName: 'short' })
+        .formatToParts(d).find(function (p) { return p.type === 'timeZoneName'; });
+      return part ? part.value : 'PT';
+    }
+    function clock() {
+      var now = new Date();
+      return now.toLocaleTimeString([], { timeZone: PACIFIC }) + ' ' + zone(now);
+    }
     function when(value) {
       if (!value) return '—';
       var d = new Date(value);
-      return isNaN(d) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      return isNaN(d) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short', timeZone: PACIFIC }) + ' ' + zone(d);
     }
     function notice(text, bad) {
       $('notices').append(el('div', { className: 'notice' + (bad ? ' bad' : ''), textContent: text }));
@@ -261,6 +293,8 @@
       if (i && i.journal) {
         var tychron = (i.webhooks.providers || []).find(function (p) { return p.provider === 'tychron'; }) || {};
         tile(tychron.lastAt ? when(tychron.lastAt) : 'never', 'last call from Tychron (since restart)', tychron.lastAt ? '' : 'warn');
+        var bandwidth = (i.webhooks.providers || []).find(function (p) { return p.provider === 'bandwidth'; }) || {};
+        tile(bandwidth.lastAt ? when(bandwidth.lastAt) : 'never', 'last call from Bandwidth (since restart)', bandwidth.lastAt ? '' : 'warn');
         tile(i.journal.pending, 'waiting to be stored', i.journal.pending ? 'bad' : '');
         tile(i.journal.sinceStart.rejected + i.journal.sinceStart.ignored, 'received but not stored (since restart)',
           i.journal.sinceStart.rejected + i.journal.sinceStart.ignored ? 'warn' : '');
@@ -357,7 +391,8 @@
         var link = el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [phone(number)]);
         var unread = row.unread ? el('span', { className: 'badge' }, [String(row.unread)]) : el('span', { className: 'muted' }, ['0']);
         var cells = clientsTab
-          ? [el('td', { className: 'name' }, [el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [row.businessName])]),
+          ? [el('td', { className: 'name' }, [el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [row.businessName])]
+              .concat(row.carrier === 'Bandwidth' ? [' ', el('span', { className: 'src' }, ['Bandwidth'])] : [])),
              el('td', {}, [link]), el('td', {}, [phone(row.forwardToNumber)])]
           : [el('td', {}, [link])];
         var spam = row.spam ? el('span', {}, [String(row.spam)]) : el('span', { className: 'muted' }, ['0']);
@@ -388,28 +423,30 @@
         renderStatus();
         renderTable();
         loadSpamMessages();
-        $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+        $('updated').textContent = 'Updated ' + clock();
       } catch (error) {
         $('notices').replaceChildren();
         notice('Could not refresh: ' + error.message, true);
       }
     }
 
-    var TABS = ['clients', 'unknown', 'spammsgs', 'tychron', 'spam', 'forwarding'];
+    var TABS = ['clients', 'unknown', 'spammsgs', 'tychron', 'spam', 'forwarding', 'bandwidth'];
     TABS.forEach(function (name) {
       $('tab-' + name).onclick = function () {
         TABS.forEach(function (other) {
           $('tab-' + other).setAttribute('aria-selected', String(other === name));
         });
-        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding';
+        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding' || name === 'bandwidth';
         $('tychron').hidden = name !== 'tychron';
         $('spamcheck').hidden = name !== 'spam';
         $('forwarding').hidden = name !== 'forwarding';
+        $('bandwidth').hidden = name !== 'bandwidth';
         $('panel').hidden = setup;
         $('search').hidden = setup;
         $('activeOnly').hidden = setup || name !== 'clients';
         if (name === 'spam') return loadSpam();
         if (name === 'forwarding') return loadForwarding();
+        if (name === 'bandwidth') return loadBandwidth();
         if (setup) return loadTychron();
         state.tab = name;
         renderTable();
@@ -473,7 +510,7 @@
       var r = await fetch('/admin/api/tychron', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       var d = await r.json();
       await loadTychron();
-      $('tychronSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+      $('tychronSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     /* ── Spam check ── */
@@ -519,7 +556,7 @@
       var r = await fetch('/admin/api/spam', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       var d = await r.json();
       await loadSpam();
-      $('spamSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+      $('spamSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     $('spamTestForm').onsubmit = async function (event) {
@@ -537,6 +574,33 @@
       retry: 'Will retry', failed: 'Failed', 'dry-run': 'Dry run (not sent)',
     };
     var fwdLoaded = null;
+
+    /* ── Bandwidth ── */
+    async function loadBandwidth() {
+      var r = await fetch('/admin/api/bandwidth');
+      if (r.status === 401) return location.reload();
+      var d = await r.json();
+      if (!r.ok) { $('bwActivity').textContent = d.error || 'Could not load the Bandwidth status.'; return; }
+      $('bwNumbers').replaceChildren(el('ul', {}, (d.numbers || []).map(function (number) {
+        return el('li', {}, [el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [phone(number)]),
+          ' — ', el('span', { className: 'muted' }, [location.host + '/' + number])]);
+      })));
+      if (!(d.numbers || []).length) $('bwNumbers').replaceChildren(el('p', {}, ['No Bandwidth numbers are set.']));
+      $('bwInbound').textContent = (d.callbackUrls || {}).inbound || '';
+      $('bwStatus').textContent = (d.callbackUrls || {}).status || '';
+      var labels = { accountId: 'BANDWIDTH_ACCOUNT_ID', apiToken: 'BANDWIDTH_API_TOKEN', apiSecret: 'BANDWIDTH_API_SECRET', applicationId: 'BANDWIDTH_APPLICATION_ID' };
+      var rows = [];
+      Object.keys(labels).forEach(function (key) {
+        rows.push(el('dt', {}, [labels[key]]), el('dd', {}, [(d.account || {})[key] ? 'set' : el('b', {}, ['not set: replies and MMS media will fail'])]));
+      });
+      rows.push(el('dt', {}, ['Callback user/password']), el('dd', {}, [d.callbackAuth ? 'set' : 'not set: the callbacks accept anyone']));
+      $('bwAccount').replaceChildren.apply($('bwAccount'), rows);
+      var w = d.webhook;
+      $('bwActivity').textContent = w && w.calls
+        ? 'Since EchoService started: ' + w.calls + ' call(s) from Bandwidth, ' + w.accepted + ' accepted, ' + w.rejected +
+          ' refused (wrong user/password), ' + w.failed + ' failed. Last: ' + when(w.lastAt) + ' (HTTP ' + w.lastStatus + ').'
+        : 'Bandwidth has not called since EchoService started.';
+    }
 
     async function loadForwarding() {
       var r = await fetch('/admin/api/forwarding');
@@ -602,7 +666,7 @@
       var r = await fetch('/admin/api/forwarding', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: chosen.value }) });
       var d = await r.json();
       await loadForwarding();
-      $('fwdSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+      $('fwdSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     $('replayRejected').onclick = async function () {
