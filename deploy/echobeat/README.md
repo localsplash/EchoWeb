@@ -78,9 +78,10 @@ were received but could not be stored.
 
 Each inbound message with text is judged once by Gemini against the spam
 prompt (`EchoService/src/spamPrompt.js`), after it is stored. A message judged
-spam flags its sender for that client number: the conversation moves to the
-client's **Spam** folder and that sender's later messages go straight there
-without another check. Clients and admins can mark a conversation **Mark as
+spam flags its sender for that client number: the conversation is hidden from
+the client's list unless they check **Spam** (under the search bar, next to
+"Messages"), where it is listed with a spam flag. That sender's later messages
+are treated as spam without another check. Clients and admins can mark a conversation **Mark as
 spam** or **Not spam**; "Not spam" exempts that sender for that number from
 future checks. Messages show in the inbox until judged; one that cannot be
 judged (Gemini down, after five tries) stays in the inbox.
