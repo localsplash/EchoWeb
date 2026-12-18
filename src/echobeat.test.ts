@@ -493,3 +493,69 @@ describe('activity log', () => {
     expect(overview.body.clients[0].lastOpened).not.toBeNull();
   });
 });
+
+describe('a protected page', () => {
+  const settings = {
+    ECHOBEAT_BANDWIDTH_NUMBERS: '18776356225,19512214111',
+    ECHOBEAT_PROTECTED_NUMBERS: '18776356225,19512214111',
+    ECHOBEAT_PAGE_USER: 'lead-reader',
+    ECHOBEAT_PAGE_PASSWORD: 'a long random password',
+  };
+  const signInTo = (app: ReturnType<typeof buildApp>, link: string, username: string, password: string) =>
+    request(app).post(`/${link}/login`).set('Origin', origin).type('form').send({ username, password });
+  const cookieOf = (response: request.Response) => String(response.headers['set-cookie'] ?? '').split(';')[0];
+
+  it('answers nothing under it without the sign-in: page, API and media', async () => {
+    const app = start(settings);
+    const page = await request(app).get('/18776356225');
+    expect(page.status).toBe(401);
+    expect(page.text).toContain('name="username"');
+    expect(page.text).toContain('action="/18776356225/login"');
+    for (const route of ['/18776356225/api/conversations', '/18776356225/api/business-phones', '/18776356225/media/x.jpg', '/8776356225/api/conversations'])
+      expect((await request(app).get(route)).status).toBe(401);
+    expect((await request(app).post('/18776356225/api/conversations/2025550100/send').set('Origin', origin).send({ text: 'hi' })).status).toBe(401);
+    expect(calls).toHaveLength(0);
+    // Other client pages are unchanged.
+    expect((await request(app).get('/12025550101/api/conversations')).status).toBe(200);
+  });
+
+  it('signs in with the username and password, for that page only', async () => {
+    const app = start(settings);
+    const wrong = await signInTo(app, '18776356225', 'lead-reader', 'nope');
+    expect(wrong.headers.location).toBe('/18776356225?error=1');
+    expect(wrong.headers['set-cookie']).toBeUndefined();
+    expect((await signInTo(app, '18776356225', 'someone', settings.ECHOBEAT_PAGE_PASSWORD)).headers['set-cookie']).toBeUndefined();
+
+    const right = await signInTo(app, '18776356225', 'lead-reader', settings.ECHOBEAT_PAGE_PASSWORD);
+    expect(right.headers.location).toBe('/18776356225');
+    expect(String(right.headers['set-cookie'])).toMatch(/HttpOnly; SameSite=Lax; Secure/);
+    const cookie = cookieOf(right);
+    expect((await request(app).get('/18776356225/api/conversations').set('Cookie', cookie)).status).toBe(200);
+    expect((await request(app).get('/18776356225').set('Cookie', cookie)).status).toBe(200);
+    // Not the other protected page, and not with a tampered cookie.
+    expect((await request(app).get('/19512214111/api/conversations').set('Cookie', cookie)).status).toBe(401);
+    const tampered = cookie.replace(/[0-9a-f]$/, (c) => (c === 'a' ? 'b' : 'a'));
+    expect((await request(app).get('/18776356225/api/conversations').set('Cookie', tampered)).status).toBe(401);
+    // Changing the password signs everyone out.
+    const changed = start({ ...settings, ECHOBEAT_PAGE_PASSWORD: 'a new password' });
+    expect((await request(changed).get('/18776356225/api/conversations').set('Cookie', cookie)).status).toBe(401);
+  });
+
+  it('stops checking after 10 wrong attempts on that page', async () => {
+    const app = start(settings);
+    for (let i = 0; i < 10; i++) await signInTo(app, '19512214111', 'lead-reader', `guess ${i}`);
+    const blocked = await signInTo(app, '19512214111', 'lead-reader', settings.ECHOBEAT_PAGE_PASSWORD);
+    expect(blocked.headers.location).toBe('/19512214111?error=wait');
+    expect(blocked.headers['set-cookie']).toBeUndefined();
+    // The other page is not affected.
+    expect(cookieOf(await signInTo(app, '18776356225', 'lead-reader', settings.ECHOBEAT_PAGE_PASSWORD))).toMatch(/^echobeat_page_18776356225=/);
+  });
+
+  it('with no username and password configured, nobody signs in; an admin still opens it', async () => {
+    const app = start({ ...settings, ECHOBEAT_PAGE_USER: '', ECHOBEAT_PAGE_PASSWORD: '' });
+    expect((await signInTo(app, '18776356225', '', '')).headers['set-cookie']).toBeUndefined();
+    expect((await signInTo(app, '18776356225', 'lead-reader', 'anything')).headers.location).toBe('/18776356225?error=1');
+    const admin = await signIn(app);
+    expect((await request(app).get('/18776356225/api/conversations').set('Cookie', admin)).status).toBe(200);
+  });
+});

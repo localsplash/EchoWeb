@@ -15,6 +15,8 @@ export type ActivityKind =
   | 'message.send' // a reply was sent from a client page
   | 'spam.mark' // a sender was marked as spam from a client page
   | 'spam.clear' // a sender was marked "not spam" from a client page
+  | 'page.login' // signed in to a protected client page
+  | 'page.login_failed'
   | 'admin.open' // the signed-in /admin page was loaded
   | 'admin.login'
   | 'admin.login_failed'

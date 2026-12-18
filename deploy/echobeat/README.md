@@ -116,6 +116,17 @@ addresses, which settings are set (never the values) and when Bandwidth last
 called. These settings are only in `.env`: change them there and run
 `./deploy.sh`.
 
+### Protected pages
+
+The pages in `ECHOBEAT_PROTECTED_NUMBERS` (by default the two Bandwidth
+numbers) ask for `ECHOBEAT_PAGE_USER` and `ECHOBEAT_PAGE_PASSWORD` before
+anything under them answers: the page, its messages, sending and media. There
+is no default sign-in; while either is blank nobody can sign in. A sign-in
+lasts 12 hours and is for that page only; changing the password signs everyone
+out. After 10 wrong attempts in 15 minutes a page stops checking until the 15
+minutes are up. An admin signed in at `/admin` opens these pages without it.
+Sign-ins appear in `/admin` → Activity.
+
 Check the callbacks after the proxy change: with a callback user/password set,
 an unauthenticated POST answers 401.
 

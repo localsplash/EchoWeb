@@ -16,6 +16,9 @@ settings from the environment and uses neither NocoDB nor Identity:
 - `ECHOBEAT_BANDWIDTH_NUMBERS` (8776356225 and 9512214111 by default) are
   Bandwidth numbers: each always has its page at `/<number>`, and replies
   through Bandwidth. `/admin` → **Bandwidth** shows their setup.
+- `ECHOBEAT_PROTECTED_NUMBERS` pages (the two Bandwidth numbers by default)
+  also ask for `ECHOBEAT_PAGE_USER`/`ECHOBEAT_PAGE_PASSWORD`; with no
+  default, blank means nobody can sign in.
 - Messages and conversations cannot be deleted.
 
 The code is in [`src/echobeat.ts`](src/echobeat.ts); deployment is in
