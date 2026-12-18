@@ -6,6 +6,7 @@ import request from 'supertest';
 import { buildApp } from './app';
 import { loadEnv, setConfigForTesting, type AppConfig } from './config';
 import { parseClients } from './echobeat';
+import { ActivityLog } from './activityLog';
 
 const fake = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
 vi.mock('./db', () => ({
@@ -61,9 +62,11 @@ beforeEach(() => {
     });
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  // Activity is written in the background; let it land before removing the folder.
+  await ActivityLog.flushAll();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -209,11 +212,11 @@ describe('/admin', () => {
     expect((await request(app).get('/admin').set('Cookie', cookie)).text).toContain('Unlisted numbers');
     const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
     expect(overview.body.clients).toEqual([
-      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', carrier: 'Tychron', total: 5, inbound: 4, unread: 2, spam: 1, lastAt: '2026-12-17T10:00:00.000Z' },
-      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', carrier: 'Tychron', total: 0, inbound: 0, unread: 0, spam: 0, lastAt: null },
+      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', carrier: 'Tychron', total: 5, inbound: 4, unread: 2, spam: 1, lastAt: '2026-12-17T10:00:00.000Z', lastOpened: null },
+      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', carrier: 'Tychron', total: 0, inbound: 0, unread: 0, spam: 0, lastAt: null, lastOpened: null },
     ]);
     expect(overview.body.unknown).toEqual([
-      { number: '12025550777', total: 1, inbound: 1, unread: 1, spam: 0, lastAt: '2026-12-17T11:00:00.000Z' },
+      { number: '12025550777', total: 1, inbound: 1, unread: 1, spam: 0, lastAt: '2026-12-17T11:00:00.000Z', lastOpened: null },
     ]);
   });
 
@@ -395,5 +398,98 @@ describe('the Bandwidth numbers', () => {
       inbound: 'https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthMessages',
       status: 'https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthDeliveryReceipts',
     });
+  });
+});
+
+describe('activity log', () => {
+  const activity = async (app: ReturnType<typeof buildApp>, cookie: string, query = '') =>
+    (await request(app).get(`/admin/api/activity${query}`).set('Cookie', cookie)).body;
+  const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
+  it('records client page opens with the visitor address from the proxy, and not the 30-second refreshes', async () => {
+    const app = start();
+    await request(app).get('/12025550101').set('X-Forwarded-For', '203.0.113.7').set('User-Agent', iphone);
+    await request(app).get('/2025550101').set('X-Forwarded-For', '203.0.113.8');
+    await request(app).get('/12025550101/api/conversations').set('X-Forwarded-For', '203.0.113.7');
+    const cookie = await signIn(app);
+    const log = await activity(app, cookie, '?kinds=page.open');
+    expect(log.items.map((e: { number: string; ip: string; actor: string; device: string; name: string }) => [e.number, e.ip, e.actor, e.device, e.name])).toEqual([
+      ['12025550101', '203.0.113.8', 'client', 'Unknown', 'Acme Plumbing, Inc.'],
+      ['12025550101', '203.0.113.7', 'client', 'iPhone · Safari', 'Acme Plumbing, Inc.'],
+    ]);
+    const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
+    expect(overview.body.clients[0].lastOpened).toBe(log.items[0].at);
+    expect(overview.body.clients[1].lastOpened).toBeNull();
+  });
+
+  it('labels an admin looking at a client page as the admin, and does not count it as the client opening it', async () => {
+    const app = start();
+    const cookie = await signIn(app);
+    await request(app).get('/12025550102').set('Cookie', cookie);
+    const log = await activity(app, cookie, '?kinds=page.open');
+    expect(log.items).toHaveLength(1);
+    expect(log.items[0].actor).toBe('admin');
+    expect((await activity(app, cookie, '?kinds=page.open&hideAdmin=1')).items).toEqual([]);
+    const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
+    expect(overview.body.clients[1].lastOpened).toBeNull();
+  });
+
+  it('records unknown links once a minute per visitor, failed and good sign-ins, and sign-out', async () => {
+    const app = start();
+    for (let i = 0; i < 3; i++) await request(app).get('/12025550199').set('X-Forwarded-For', '198.51.100.9');
+    await request(app).get('/12025550199/app.js').set('X-Forwarded-For', '198.51.100.9');
+    await request(app).post('/admin/login').set('Origin', origin).type('form').send({ password: 'nope' });
+    const cookie = await signIn(app);
+    await request(app).post('/admin/logout').set('Origin', origin).set('Cookie', cookie);
+    const again = await signIn(app);
+    const kinds = (await activity(app, again)).items.map((e: { kind: string }) => e.kind).reverse();
+    expect(kinds).toEqual(['link.unknown', 'admin.login_failed', 'admin.login', 'admin.logout', 'admin.login']);
+    const unknown = (await activity(app, again, '?kinds=link.unknown')).items[0];
+    expect([unknown.number, unknown.ip, unknown.actor]).toEqual(['12025550199', '198.51.100.9', 'visitor']);
+  });
+
+  it('records messages sent and spam decisions from a client page, without the message text', async () => {
+    const app = start();
+    await request(app).post('/12025550101/api/conversations/3105550000/send').set('Origin', origin).send({ text: 'private words' });
+    await request(app).post('/12025550101/api/conversations/3105550000/spam').set('Origin', origin).send({ spam: true });
+    await request(app).post('/12025550101/api/conversations/3105550000/spam').set('Origin', origin).send({ spam: false });
+    const cookie = await signIn(app);
+    const log = await activity(app, cookie, '?kinds=message.send,spam.mark,spam.clear');
+    expect(log.items.map((e: { kind: string; detail: string; status: number }) => [e.kind, e.detail, e.status])).toEqual([
+      ['spam.clear', 'sender 3105550000', 200],
+      ['spam.mark', 'sender 3105550000', 200],
+      ['message.send', 'to 3105550000', 200],
+    ]);
+    expect(JSON.stringify(log)).not.toContain('private words');
+  });
+
+  it('records admin changes by field name only, never the values', async () => {
+    const app = start();
+    const cookie = await signIn(app);
+    await request(app).put('/admin/api/tychron').set('Origin', origin).set('Cookie', cookie).send({ apiToken: 'secret-token-123', webhookPass: 'hunter2' });
+    await request(app).post('/admin/api/clients').set('Origin', origin).set('Cookie', cookie).set('Content-Type', 'text/csv')
+      .send('business_name,ct_tychron_number,forward_to_number\nNew Client,12025550300,12025550301');
+    await request(app).put('/admin/api/tychron').set('Origin', origin).send({ apiToken: 'not signed in' });
+    const log = await activity(app, cookie, '?kinds=admin.change');
+    expect(log.items.map((e: { detail: string }) => e.detail)).toEqual([
+      'Replaced the client list (1 numbers)',
+      'Tychron setup changed: apiToken, webhookPass',
+    ]);
+    expect(JSON.stringify(log)).not.toMatch(/secret-token-123|hunter2/);
+    // Search finds by business name, number or IP.
+    expect((await activity(app, cookie, '?q=2025550101')).items).toEqual([]);
+    expect((await activity(app, cookie, '?q=tychron')).items).toHaveLength(1);
+  });
+
+  it('is admin only, and survives a restart', async () => {
+    const app = start();
+    expect((await request(app).get('/admin/api/activity')).status).toBe(401);
+    await request(app).get('/12025550101');
+    // The write is fire-and-forget; reading the log waits for it.
+    await activity(app, await signIn(app));
+    const restarted = start();
+    const cookie = await signIn(restarted);
+    const overview = await request(restarted).get('/admin/api/overview').set('Cookie', cookie);
+    expect(overview.body.clients[0].lastOpened).not.toBeNull();
   });
 });

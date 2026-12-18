@@ -18,6 +18,7 @@ import express from 'express';
 import type mysql from 'mysql2/promise';
 import type { AppConfig } from './config';
 import type { PlatformSession } from './platformSession';
+import { ActivityLog, describeDevice, type ActivityEvent } from './activityLog';
 
 export interface Client {
   businessName: string;
@@ -331,8 +332,15 @@ export function registerEchoBeat(
   app: express.Express,
   db: mysql.Pool,
   config: () => AppConfig,
-): { guard: express.RequestHandler; clients: ClientStore } {
+): { guard: express.RequestHandler; clients: ClientStore; activity: ActivityLog } {
   const clients = new ClientStore(config().ECHOBEAT_CLIENTS_FILE);
+  const activity = new ActivityLog(path.join(path.dirname(config().ECHOBEAT_CLIENTS_FILE), 'activity'));
+  /** Where a request came from. req.ip is the visitor once 'trust proxy' is set. */
+  const visitor = (req: express.Request): Pick<ActivityEvent, 'ip' | 'device' | 'userAgent'> => {
+    const userAgent = String(req.get('User-Agent') ?? '').slice(0, 400);
+    return { ip: req.ip || req.socket.remoteAddress || '', device: describeDevice(userAgent), userAgent };
+  };
+  const eleven = (raw: string) => (/^\d{10}$/.test(raw) ? `1${raw}` : raw);
   const bandwidth = bandwidthClients(config().ECHOBEAT_BANDWIDTH_NUMBERS);
   const onBandwidth = new Set(bandwidth.map((client) => client.trackingNumber));
   clients.setBuiltIn(bandwidth);
@@ -362,27 +370,82 @@ export function registerEchoBeat(
 
   app.get('/admin', (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.sendFile(
-      path.join(publicDir, isAdmin(req, password()) ? 'echobeat-admin.html' : 'echobeat-login.html'),
-    );
+    const admin = isAdmin(req, password());
+    if (admin) activity.record({ kind: 'admin.open', actor: 'admin', ...visitor(req) });
+    res.sendFile(path.join(publicDir, admin ? 'echobeat-admin.html' : 'echobeat-login.html'));
   });
 
   app.post('/admin/login', (req, res) => {
     const now = Date.now();
     if (now > failures.resetAt) Object.assign(failures, { count: 0, resetAt: now + LOGIN_WINDOW_MS });
-    if (failures.count >= LOGIN_MAX_FAILURES) return res.redirect('/admin?error=wait');
+    if (failures.count >= LOGIN_MAX_FAILURES) {
+      activity.record({ kind: 'admin.login_failed', actor: 'visitor', detail: 'too many attempts: refused without checking', ...visitor(req) });
+      return res.redirect('/admin?error=wait');
+    }
     const supplied = String(req.body?.password ?? '');
     if (!password() || !sameText(supplied, password())) {
       failures.count += 1;
+      activity.record({ kind: 'admin.login_failed', actor: 'visitor', detail: 'wrong password', ...visitor(req) });
       return res.redirect('/admin?error=1');
     }
+    activity.record({ kind: 'admin.login', actor: 'admin', ...visitor(req) });
     res.append('Set-Cookie', adminCookie(password()));
     res.redirect('/admin');
   });
 
-  app.post('/admin/logout', (_req, res) => {
+  app.post('/admin/logout', (req, res) => {
+    if (isAdmin(req, password())) activity.record({ kind: 'admin.logout', actor: 'admin', ...visitor(req) });
     res.append('Set-Cookie', adminCookie(null));
     res.redirect('/admin');
+  });
+
+  /**
+   * Every change made from /admin, written once the answer is known. Only which
+   * fields changed is kept, never their values (keys and passwords among them).
+   */
+  const CHANGES: Array<[string, RegExp, (req: express.Request) => string]> = [
+    ['PUT', /^\/admin\/api\/tychron$/, (req) => `Tychron setup changed: ${Object.keys(req.body ?? {}).join(', ') || 'nothing'}`],
+    ['PUT', /^\/admin\/api\/spam$/, (req) => `Spam settings changed: ${Object.keys(req.body ?? {}).join(', ') || 'nothing'}${typeof req.body?.enabled === 'boolean' ? ` (spam check ${req.body.enabled ? 'on' : 'off'})` : ''}`],
+    ['POST', /^\/admin\/api\/spam\/test$/, () => 'Tried the spam check on a sample message'],
+    ['POST', /^\/admin\/api\/clients$/, (_req) => 'Replaced the client list'],
+    ['PUT', /^\/admin\/api\/forwarding$/, (req) => `Forwarding mode set to ${String(req.body?.mode ?? '?').slice(0, 20)}`],
+    ['POST', /^\/admin\/api\/forwarding\/\d+\/retry$/, (req) => `Retried forwarding message ${req.path.split('/')[4]}`],
+    ['POST', /^\/admin\/api\/spam-number$/, (req) => `Sender ${String(req.body?.from ?? '').replace(/\D/g, '').slice(0, 11)} marked ${req.body?.spam ? 'spam' : 'not spam'}`],
+    ['POST', /^\/admin\/api\/replay$/, (req) => (req.body?.includeRejected ? 'Processed refused messages' : 'Retried unprocessed messages')],
+  ];
+  app.use('/admin/api', (req, res, next) => {
+    const change = CHANGES.find(([method, route]) => method === req.method && route.test(req.originalUrl.split('?')[0]));
+    if (!change || !isAdmin(req, password())) return next();
+    res.on('finish', () => {
+      let detail = change[2](req);
+      if (change[1].source.includes('clients') && typeof res.locals.clientCount === 'number')
+        detail += ` (${res.locals.clientCount} numbers)`;
+      const number = change[1].source.includes('spam-number') ? eleven(String(req.body?.number ?? '')) : undefined;
+      activity.record({
+        kind: 'admin.change', actor: 'admin', detail, status: res.statusCode,
+        ...(number ? { number, name: clients.get(number)?.businessName } : {}),
+        ...visitor(req),
+      });
+    });
+    next();
+  });
+
+  /** The activity log, newest first; `before` pages back. */
+  app.get('/admin/api/activity', requireAdmin, async (req, res, next) => {
+    try {
+      const kinds = String(req.query.kinds ?? '').split(',').map((kind) => kind.trim()).filter(Boolean);
+      const result = await activity.query({
+        before: typeof req.query.before === 'string' ? req.query.before : undefined,
+        limit: Number(req.query.limit) || 200,
+        kinds,
+        hideAdmin: req.query.hideAdmin === '1',
+        search: typeof req.query.q === 'string' ? req.query.q : '',
+      });
+      res.set('Cache-Control', 'no-store');
+      res.json({ ...result, health: { written: activity.written, failures: activity.failures, lastError: activity.lastError } });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get('/admin/api/overview', requireAdmin, async (_req, res, next) => {
@@ -431,6 +494,7 @@ export function registerEchoBeat(
           ...client,
           carrier: onBandwidth.has(client.trackingNumber) ? 'Bandwidth' : 'Tychron',
           ...shape(stats.get(number)),
+          lastOpened: activity.lastOpened(client.trackingNumber),
         };
       });
       const unknown = rows
@@ -442,6 +506,7 @@ export function registerEchoBeat(
             // 11-digit form the client list uses.
             number: digits.length === 10 ? `1${digits}` : digits,
             ...shape(row),
+            lastOpened: activity.lastOpened(digits.length === 10 ? `1${digits}` : digits),
           };
         })
         .sort((a, b) => String(b.lastAt ?? '').localeCompare(String(a.lastAt ?? '')));
@@ -682,6 +747,7 @@ export function registerEchoBeat(
     express.text({ type: () => true, limit: '2mb' }),
     (req, res) => {
       const result = clients.replace(typeof req.body === 'string' ? req.body : '');
+      res.locals.clientCount = result.count;
       if (result.errors.length) return res.status(400).json(result);
       res.json(result);
     },
@@ -699,10 +765,14 @@ export function registerEchoBeat(
     const admin = isAdmin(req, password());
     const client = clients.get(match[1]);
     // Unknown numbers answer exactly as a mistyped link does.
-    if (!client && !admin)
+    if (!client && !admin) {
+      // Logged only for page loads, so a guessed link shows up once, not per asset.
+      if (req.method === 'GET' && /^\/\d{1,15}\/?$/.test(req.path))
+        activity.record({ kind: 'link.unknown', actor: 'visitor', number: eleven(match[1]), ...visitor(req) });
       return res
         .status(404)
         .send(page('Not found', 'This link is not recognised. Check it with the person who sent it to you.'));
+    }
 
     const businessNumber = US_NUMBER.test(match[1])
       ? Number(match[1].slice(1))
@@ -732,10 +802,31 @@ export function registerEchoBeat(
         },
       });
 
+    const who = {
+      actor: admin ? ('admin' as const) : ('client' as const),
+      number: eleven(match[1]),
+      name: client?.businessName ?? 'Unlisted number',
+    };
     // Served here, not by the static handler, which would redirect a link
-    // without a trailing slash.
-    if (req.method === 'GET' && req.path === '/')
+    // without a trailing slash. A page load is a visit; its 30-second
+    // refreshes are API calls and are not logged.
+    if (req.method === 'GET' && req.path === '/') {
+      activity.record({ kind: 'page.open', ...who, ...visitor(req) });
       return res.sendFile(path.join(publicDir, 'index.html'));
+    }
+
+    const send = /^\/api\/conversations\/([^/]+)\/send$/.exec(req.path);
+    const spam = /^\/api\/conversations\/([^/]+)\/spam$/.exec(req.path);
+    if (req.method === 'POST' && (send || spam)) {
+      const customer = String((send ?? spam)![1]).replace(/\D/g, '').slice(0, 11);
+      const spamValue = req.body?.spam;
+      res.on('finish', () => {
+        if (send)
+          activity.record({ kind: 'message.send', ...who, detail: `to ${customer}${Array.isArray(req.body?.draftMediaIds) && req.body.draftMediaIds.length ? ' with attachment' : ''}`, status: res.statusCode, ...visitor(req) });
+        else if (spamValue === true || spamValue === false)
+          activity.record({ kind: spamValue ? 'spam.mark' : 'spam.clear', ...who, detail: `sender ${customer}`, status: res.statusCode, ...visitor(req) });
+      });
+    }
 
     // An admin looking in on a client must not clear the client's unread marks.
     if (admin && client && req.method === 'POST' && /^\/api\/conversations\/[^/]+\/read$/.test(req.path))
@@ -750,7 +841,7 @@ export function registerEchoBeat(
     res.status(404).send(page('Not found', 'There is nothing at this address.'));
   };
 
-  return { guard, clients };
+  return { guard, clients, activity };
 }
 
 export function echoBeatSession(req: express.Request): PlatformSession | null {
