@@ -40,21 +40,36 @@ function formatPhoneField(el) {
   else el.value = '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6);
 }
 
+// EchoBeat: every time is shown in Pacific time (PST/PDT), whatever the
+// viewer's computer is set to. Otherwise, the viewer's own time zone.
+const TIME_ZONE = window.ECHO_CONFIG && window.ECHO_CONFIG.ECHOBEAT ? 'America/Los_Angeles' : undefined;
+
+/** The calendar day of `d` in TIME_ZONE, as YYYY-MM-DD. */
+function dayKey(d) {
+  return d.toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+}
+
+/** The day before `key` (YYYY-MM-DD), by the calendar, so DST cannot skew it. */
+function dayBefore(key) {
+  const d = new Date(key + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
 // Conversation list: one short line in a narrow column, so the date alone is
 // enough — the thread is one tap away for the detail.
 function formatTime(dt) {
   if (!dt) return '';
   const d = new Date(dt);
   if (isNaN(d)) return dt;
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return clockTime(d);
-  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const today = dayKey(new Date());
+  if (dayKey(d) === today) return clockTime(d);
+  if (dayKey(d) === dayBefore(today)) return 'Yesterday';
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: TIME_ZONE });
 }
 
 function clockTime(d) {
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: TIME_ZONE });
 }
 
 // Message bubbles: always carry a clock time. "Yesterday" on its own says
@@ -65,14 +80,13 @@ function formatMessageTime(dt) {
   const d = new Date(dt);
   if (isNaN(d)) return dt;
   const time = clockTime(d);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return time;
-  const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday ' + time;
-  const sameYear = d.getFullYear() === now.getFullYear();
+  const today = dayKey(new Date());
+  if (dayKey(d) === today) return time;
+  if (dayKey(d) === dayBefore(today)) return 'Yesterday ' + time;
+  const sameYear = dayKey(d).slice(0, 4) === today.slice(0, 4);
   const date = d.toLocaleDateString([], sameYear
-    ? { month: 'short', day: 'numeric' }
-    : { month: 'short', day: 'numeric', year: 'numeric' });
+    ? { month: 'short', day: 'numeric', timeZone: TIME_ZONE }
+    : { month: 'short', day: 'numeric', year: 'numeric', timeZone: TIME_ZONE });
   return date + ', ' + time;
 }
 
@@ -843,7 +857,7 @@ function renderMessages(customer, items, box) {
     // The full date and time, for anything the short form leaves out.
     if (m.dtCreated) {
       const exact = new Date(m.dtCreated);
-      if (!isNaN(exact)) timeEl.title = exact.toLocaleString();
+      if (!isNaN(exact)) timeEl.title = exact.toLocaleString([], { timeZone: TIME_ZONE, timeZoneName: 'short' });
     }
 
     const status = statusForEvent(m.eMessageEventTypeID);

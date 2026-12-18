@@ -258,10 +258,21 @@
       var m = /^1(\d{3})(\d{3})(\d{4})$/.exec(n);
       return m ? '(' + m[1] + ') ' + m[2] + '-' + m[3] : n;
     }
+    /* Every time on this page is Pacific (PST/PDT), whatever this computer is set to. */
+    var PACIFIC = 'America/Los_Angeles';
+    function zone(d) {
+      var part = new Intl.DateTimeFormat('en-US', { timeZone: PACIFIC, timeZoneName: 'short' })
+        .formatToParts(d).find(function (p) { return p.type === 'timeZoneName'; });
+      return part ? part.value : 'PT';
+    }
+    function clock() {
+      var now = new Date();
+      return now.toLocaleTimeString([], { timeZone: PACIFIC }) + ' ' + zone(now);
+    }
     function when(value) {
       if (!value) return '—';
       var d = new Date(value);
-      return isNaN(d) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      return isNaN(d) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short', timeZone: PACIFIC }) + ' ' + zone(d);
     }
     function notice(text, bad) {
       $('notices').append(el('div', { className: 'notice' + (bad ? ' bad' : ''), textContent: text }));
@@ -412,7 +423,7 @@
         renderStatus();
         renderTable();
         loadSpamMessages();
-        $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+        $('updated').textContent = 'Updated ' + clock();
       } catch (error) {
         $('notices').replaceChildren();
         notice('Could not refresh: ' + error.message, true);
@@ -499,7 +510,7 @@
       var r = await fetch('/admin/api/tychron', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       var d = await r.json();
       await loadTychron();
-      $('tychronSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+      $('tychronSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     /* ── Spam check ── */
@@ -545,7 +556,7 @@
       var r = await fetch('/admin/api/spam', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       var d = await r.json();
       await loadSpam();
-      $('spamSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+      $('spamSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     $('spamTestForm').onsubmit = async function (event) {
@@ -655,7 +666,7 @@
       var r = await fetch('/admin/api/forwarding', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: chosen.value }) });
       var d = await r.json();
       await loadForwarding();
-      $('fwdSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+      $('fwdSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     $('replayRejected').onclick = async function () {
