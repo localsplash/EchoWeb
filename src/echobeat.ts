@@ -390,6 +390,78 @@ export function registerEchoBeat(
     }
   });
 
+  /**
+   * Every spam message across all numbers, newest first: inbound messages from
+   * senders flagged for the number they wrote to. This is what each client sees
+   * as spam, gathered in one place.
+   */
+  app.get('/admin/api/spam-messages', requireAdmin, async (req, res, next) => {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 2000);
+    try {
+      const [rows] = await db.query<mysql.RowDataPacket[]>(
+        `SELECT m.iMessageId, m.iBusinessNumber, m.iCustomerNumber, m.text, m.dtCreated, m.bIsRead,
+                (SELECT COUNT(*) FROM sms_tbl_Media md WHERE md.iMessageId = m.iMessageId) AS mediaCount,
+                s.sSource AS flaggedBy, s.dtUpdated AS flaggedAt
+           FROM sms_tbl_Message m
+           JOIN echobeat_tbl_SpamNumber s
+             ON s.iBusinessNumber = m.iBusinessNumber AND s.iCustomerNumber = m.iCustomerNumber AND s.bSpam = 1
+          WHERE m.bInbound = 1
+          ORDER BY m.dtCreated DESC, m.iMessageId DESC
+          LIMIT ${limit}`,
+      );
+      const eleven = (n: unknown) => {
+        const digits = String(n);
+        return digits.length === 10 ? `1${digits}` : digits;
+      };
+      res.set('Cache-Control', 'no-store');
+      res.json({
+        ready: true,
+        limit,
+        items: rows.map((row) => {
+          const number = eleven(row.iBusinessNumber);
+          return {
+            iMessageId: Number(row.iMessageId),
+            number,
+            businessName: clients.get(number)?.businessName ?? null,
+            from: eleven(row.iCustomerNumber),
+            text: row.text ?? '',
+            mediaCount: Number(row.mediaCount ?? 0),
+            at: row.dtCreated,
+            read: Number(row.bIsRead) === 1,
+            flaggedBy: row.flaggedBy,
+            flaggedAt: row.flaggedAt,
+          };
+        }),
+      });
+    } catch (error) {
+      if (isMissingTable(error)) return res.json({ ready: false, limit, items: [] });
+      next(error);
+    }
+  });
+
+  /** An admin's decision on a sender for one number: {number, from, spam}. */
+  app.post('/admin/api/spam-number', requireAdmin, async (req, res) => {
+    const number = String(req.body?.number ?? '');
+    const from = String(req.body?.from ?? '').replace(/\D/g, '');
+    const spam = req.body?.spam;
+    if (!/^\d{10,11}$/.test(number) || !/^\d{10,11}$/.test(from) || (spam !== true && spam !== false))
+      return res.status(400).json({ error: 'number, from and spam (true or false) are required' });
+    try {
+      const response = await fetch(
+        new URL(`/api/conversations/${from}/spam`, config().ECHO_SERVICE_BASE_URL),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ spam, businessNumber: Number(US_NUMBER.test(number) ? number.slice(1) : number) }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      res.status(response.status).json(await response.json());
+    } catch {
+      res.status(502).json({ error: 'EchoService did not answer' });
+    }
+  });
+
   /** Spam check settings and counts, kept by EchoService. */
   const spamProxy = (method: 'GET' | 'PUT' | 'POST', target: string): express.RequestHandler =>
     async (req, res) => {

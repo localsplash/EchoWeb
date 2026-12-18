@@ -77,8 +77,9 @@
       <div role="tablist">
         <button role="tab" id="tab-clients" aria-selected="true" aria-controls="panel">Clients</button>
         <button role="tab" id="tab-unknown" aria-selected="false" aria-controls="panel">Unlisted numbers</button>
+        <button role="tab" id="tab-spammsgs" aria-selected="false" aria-controls="panel">Spam</button>
         <button role="tab" id="tab-tychron" aria-selected="false" aria-controls="tychron">Tychron setup</button>
-        <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam check</button>
+        <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam settings</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
       <label id="activeOnly"><input type="checkbox" id="onlyActive" /> Only with messages</label>
@@ -192,7 +193,7 @@
   </main>
 
   <script>
-    var state = { tab: 'clients', overview: null, inbound: null };
+    var state = { tab: 'clients', overview: null, inbound: null, spam: null };
     var $ = function (id) { return document.getElementById(id); };
 
     function el(tag, props, children) {
@@ -240,11 +241,66 @@
       }
     }
 
+    /* All spam messages, across every number. */
+    function renderSpamMessages() {
+      var data = state.spam;
+      $('tab-spammsgs').textContent = 'Spam' + (data && data.items.length ? ' (' + data.items.length + (data.items.length >= data.limit ? '+' : '') + ')' : '');
+      if (state.tab !== 'spammsgs') return;
+      var panel = $('panel');
+      if (!data) return panel.replaceChildren(el('div', { className: 'empty' }, ['Loading…']));
+      if (!data.ready) return panel.replaceChildren(el('div', { className: 'empty' }, ['The spam tables have not been created yet: run ./deploy.sh so the echobeat-migrate job runs.']));
+      var query = $('search').value.trim().toLowerCase();
+      var digits = query.replace(/\D/g, '');
+      var rows = data.items.filter(function (row) {
+        if (!query) return true;
+        return (row.businessName || '').toLowerCase().includes(query) || row.text.toLowerCase().includes(query) ||
+          (digits && (row.number.includes(digits) || row.from.includes(digits)));
+      });
+      if (!rows.length) return panel.replaceChildren(el('div', { className: 'empty' }, [
+        data.items.length ? 'No spam messages match.' : 'No spam yet. Messages from senders flagged as spam, by the spam check or by a person, appear here.']));
+      var head = ['Received', 'Client', 'From', 'Message', 'Flagged by', ''];
+      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) { return el('th', { scope: 'col' }, [h]); }))])]);
+      var body = el('tbody');
+      rows.forEach(function (row) {
+        var client = el('td', { className: 'name' }, [
+          el('a', { href: '/' + row.number, target: '_blank', rel: 'noopener' }, [row.businessName || 'Unlisted number']),
+          el('div', { className: 'muted' }, [phone(row.number)]),
+        ]);
+        var text = row.text || (row.mediaCount ? '' : '(no text)');
+        var message = el('td', { className: 'name' }, [text + (row.mediaCount ? (text ? ' ' : '') + '[' + row.mediaCount + ' attachment' + (row.mediaCount > 1 ? 's' : '') + ']' : '')]);
+        var button = el('button', { type: 'button', textContent: 'Not spam', title: 'Return every message from this sender to ' + (row.businessName || phone(row.number)) + '’s list, and stop checking this sender' });
+        button.onclick = async function () {
+          if (!confirm('Not spam: every message from ' + phone(row.from) + ' to ' + (row.businessName || phone(row.number)) +
+            ' returns to that client\'s list, and this sender is not checked again for that number.')) return;
+          button.disabled = true;
+          var r = await fetch('/admin/api/spam-number', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ number: row.number, from: row.from, spam: false }) });
+          if (!r.ok) { button.disabled = false; alert('Could not change this sender.'); return; }
+          loadSpamMessages();
+          refresh();
+        };
+        body.append(el('tr', {}, [
+          el('td', {}, [when(row.at)]), client, el('td', {}, [phone(row.from)]), message,
+          el('td', {}, [row.flaggedBy === 'manual' ? 'A person' : 'Spam check']), el('td', {}, [button]),
+        ]));
+      });
+      table.append(body);
+      panel.replaceChildren(table);
+    }
+
+    async function loadSpamMessages() {
+      var r = await fetch('/admin/api/spam-messages');
+      if (r.status === 401) return location.reload();
+      if (r.ok) state.spam = await r.json();
+      renderSpamMessages();
+    }
+
     function renderTable() {
       var o = state.overview;
       if (!o) return;
       $('tab-clients').textContent = 'Clients (' + o.clients.length + ')';
       $('tab-unknown').textContent = 'Unlisted numbers (' + o.unknown.length + ')';
+      if (state.tab === 'spammsgs') return renderSpamMessages();
       var clientsTab = state.tab === 'clients';
       var query = $('search').value.trim().toLowerCase();
       var digits = query.replace(/\D/g, '');
@@ -302,6 +358,7 @@
         if (state.inbound && state.inbound.journal.fault) notice('The inbound journal cannot be written: ' + state.inbound.journal.fault, true);
         renderStatus();
         renderTable();
+        loadSpamMessages();
         $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
       } catch (error) {
         $('notices').replaceChildren();
@@ -309,9 +366,9 @@
       }
     }
 
-    ['clients', 'unknown', 'tychron', 'spam'].forEach(function (name) {
+    ['clients', 'unknown', 'spammsgs', 'tychron', 'spam'].forEach(function (name) {
       $('tab-' + name).onclick = function () {
-        ['clients', 'unknown', 'tychron', 'spam'].forEach(function (other) {
+        ['clients', 'unknown', 'spammsgs', 'tychron', 'spam'].forEach(function (other) {
           $('tab-' + other).setAttribute('aria-selected', String(other === name));
         });
         var setup = name === 'tychron' || name === 'spam';

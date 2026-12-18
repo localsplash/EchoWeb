@@ -226,6 +226,41 @@ describe('/admin', () => {
     ]);
   });
 
+  it('lists every spam message across numbers, with client names, for admins only', async () => {
+    const app = start();
+    expect((await request(app).get('/admin/api/spam-messages')).status).toBe(401);
+    const cookie = await signIn(app);
+    fake.rows = [
+      { iMessageId: 9, iBusinessNumber: 2025550101, iCustomerNumber: 3105550000, text: 'Get SEO now', dtCreated: '2026-12-18T10:00:00.000Z', bIsRead: 0, mediaCount: 0, flaggedBy: 'model', flaggedAt: '2026-12-18T10:00:01.000Z' },
+      { iMessageId: 7, iBusinessNumber: 2025550777, iCustomerNumber: 3105550001, text: null, dtCreated: '2026-12-18T09:00:00.000Z', bIsRead: 1, mediaCount: 2, flaggedBy: 'manual', flaggedAt: '2026-12-18T09:30:00.000Z' },
+    ];
+    const list = await request(app).get('/admin/api/spam-messages').set('Cookie', cookie);
+    expect(list.body).toEqual({
+      ready: true,
+      limit: 500,
+      items: [
+        { iMessageId: 9, number: '12025550101', businessName: 'Acme Plumbing, Inc.', from: '13105550000', text: 'Get SEO now', mediaCount: 0, at: '2026-12-18T10:00:00.000Z', read: false, flaggedBy: 'model', flaggedAt: '2026-12-18T10:00:01.000Z' },
+        { iMessageId: 7, number: '12025550777', businessName: null, from: '13105550001', text: '', mediaCount: 2, at: '2026-12-18T09:00:00.000Z', read: true, flaggedBy: 'manual', flaggedAt: '2026-12-18T09:30:00.000Z' },
+      ],
+    });
+  });
+
+  it('lets an admin clear a sender for one number', async () => {
+    const app = start();
+    const post = (body: object, cookie?: string) => {
+      const r = request(app).post('/admin/api/spam-number').set('Origin', origin);
+      return (cookie ? r.set('Cookie', cookie) : r).send(body);
+    };
+    expect((await post({ number: '12025550101', from: '13105550000', spam: false })).status).toBe(401);
+    const cookie = await signIn(app);
+    expect((await post({ number: '12025550101', from: '13105550000', spam: 'no' }, cookie)).status).toBe(400);
+    expect((await post({ number: 'x', from: '13105550000', spam: false }, cookie)).status).toBe(400);
+    expect(calls).toEqual([]);
+    await post({ number: '12025550101', from: '13105550000', spam: false }, cookie);
+    expect(calls[0].url.href).toBe('http://echo-service.test/api/conversations/13105550000/spam');
+    expect(calls[0].body).toEqual({ spam: false, businessNumber: 2025550101 });
+  });
+
   it('replaces the client list from an uploaded CSV, keeping the old one when the new one is invalid', async () => {
     const app = start();
     const cookie = await signIn(app);
