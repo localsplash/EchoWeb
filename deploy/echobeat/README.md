@@ -86,7 +86,12 @@ spam** or **Not spam**; "Not spam" exempts that sender for that number from
 future checks. Messages show in the inbox until judged; one that cannot be
 judged (Gemini down, after five tries) stays in the inbox.
 
-Set the Gemini API key at `/admin` → **Spam check** (or `GEMINI_API_KEY` in
+`/admin` → **Spam** lists every spam message across all numbers in one place,
+newest first, with the client, sender, text and whether the spam check or a
+person flagged the sender; **Not spam** there clears that sender for that
+client number.
+
+Set the Gemini API key at `/admin` → **Spam settings** (or `GEMINI_API_KEY` in
 `.env`). Without a key nothing is checked. Only the message text is sent to
 Google, never phone numbers. Use a paid-tier key: on Google's free tier,
 submitted content may be used to improve their products.
