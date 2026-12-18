@@ -39,11 +39,10 @@ const envSchema = z.object({
   /** Client numbers on Bandwidth (comma-separated): always openable at
    * /<number>, whatever the client list holds. */
   ECHOBEAT_BANDWIDTH_NUMBERS: z.string().default(''),
-  /** Client numbers whose page asks for ECHOBEAT_PAGE_USER/PASSWORD. */
+  /** Client numbers whose page asks for ECHOBEAT_PAGE_PASSWORD. */
   ECHOBEAT_PROTECTED_NUMBERS: z.string().default(''),
-  /** The sign-in for protected pages. No default: blank means nobody can
+  /** The password for protected pages. No default: blank means nobody can
    * sign in (an admin still can open the page). */
-  ECHOBEAT_PAGE_USER: z.string().default(''),
   ECHOBEAT_PAGE_PASSWORD: z.string().default(''),
 });
 

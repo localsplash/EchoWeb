@@ -270,7 +270,7 @@ function adminCookie(password: string | null): string {
 
 // ─── Protected client pages ─────────────────────────────────────────────────
 //
-// A few numbers (ECHOBEAT_PROTECTED_NUMBERS) ask for a username and password
+// A few numbers (ECHOBEAT_PROTECTED_NUMBERS) ask for a password
 // before anything under /<number> answers: the page, its API and its media.
 // The same pattern as /admin: a signed, expiring cookie per number, and a
 // throttle that stops checking after too many wrong attempts.
@@ -292,13 +292,13 @@ export function numberSet(setting: string): Set<string> {
 }
 
 /** Keyed by the number and the credentials: changing either signs everyone out. */
-function pageSign(number: string, user: string, password: string, expires: number): string {
-  const key = crypto.createHash('sha256').update(`echobeat-page\n${number}\n${user}\n${password}`).digest();
+function pageSign(number: string, password: string, expires: number): string {
+  const key = crypto.createHash('sha256').update(`echobeat-page\n${number}\n${password}`).digest();
   return crypto.createHmac('sha256', key).update(String(expires)).digest('hex');
 }
 
-export function isPageSignedIn(req: express.Request, number: string, user: string, password: string): boolean {
-  if (!user || !password) return false;
+export function isPageSignedIn(req: express.Request, number: string, password: string): boolean {
+  if (!password) return false;
   const name = `${PAGE_COOKIE}${number}=`;
   const value = req.headers.cookie
     ?.split(';')
@@ -308,19 +308,19 @@ export function isPageSignedIn(req: express.Request, number: string, user: strin
   const match = /^(\d{10,13})\.([0-9a-f]{64})$/.exec(value ?? '');
   if (!match) return false;
   const expires = Number(match[1]);
-  return expires > Date.now() / 1000 && sameText(match[2], pageSign(number, user, password, expires));
+  return expires > Date.now() / 1000 && sameText(match[2], pageSign(number, password, expires));
 }
 
-function pageCookie(number: string, user: string, password: string): string {
+function pageCookie(number: string, password: string): string {
   const expires = Math.floor(Date.now() / 1000) + PAGE_TTL_SECONDS;
-  return `${PAGE_COOKIE}${number}=${expires}.${pageSign(number, user, password, expires)}; Path=/; Max-Age=${PAGE_TTL_SECONDS}; HttpOnly; SameSite=Lax; Secure`;
+  return `${PAGE_COOKIE}${number}=${expires}.${pageSign(number, password, expires)}; Path=/; Max-Age=${PAGE_TTL_SECONDS}; HttpOnly; SameSite=Lax; Secure`;
 }
 
 /** `link` is the number as it appears in the URL; digits only, so safe in HTML. */
 function pageLoginForm(link: string, error: string): string {
   const message = error === 'wait'
     ? 'Too many attempts. Try again in a few minutes.'
-    : error ? 'That username or password is not right.' : '';
+    : error ? 'That password is not right.' : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><title>Sign in</title>
@@ -331,8 +331,7 @@ input{width:100%;box-sizing:border-box;font:inherit;padding:.5rem .75rem;border:
 button{margin-top:1.25rem;width:100%;font:inherit;font-weight:600;color:#fff;background:#2563eb;border:0;border-radius:8px;padding:.625rem;cursor:pointer}
 p{color:#b91c1c;font-size:.875rem;margin:.75rem 0 0;min-height:1.25rem}</style></head>
 <body><form method="post" action="/${link}/login"><h1>Sign in to see your messages</h1>
-<label for="username">Username</label><input id="username" name="username" autocomplete="username" autofocus required>
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
 <button type="submit">Sign in</button><p role="alert">${message}</p></form></body></html>`;
 }
 
@@ -843,7 +842,6 @@ export function registerEchoBeat(
     // (or an admin's).
     const number = eleven(match[1]);
     if (protectedNumbers.has(number) && !admin) {
-      const user = config().ECHOBEAT_PAGE_USER;
       const pass = config().ECHOBEAT_PAGE_PASSWORD;
       const rest = req.path.slice(match[0].length) || '/';
       res.set('Cache-Control', 'no-store');
@@ -856,19 +854,18 @@ export function registerEchoBeat(
           activity.record({ kind: 'page.login_failed', actor: 'visitor', number, detail: 'too many attempts: refused without checking', ...visitor(req) });
           return res.redirect(`/${match[1]}?error=wait`);
         }
-        // Both compared every time, in constant time; blank settings never match.
-        const userOk = sameText(String(req.body?.username ?? ''), user);
+        // Compared in constant time; a blank setting never matches.
         const passOk = sameText(String(req.body?.password ?? ''), pass);
-        if (!user || !pass || !userOk || !passOk) {
+        if (!pass || !passOk) {
           tally.count += 1;
-          activity.record({ kind: 'page.login_failed', actor: 'visitor', number, detail: user && pass ? 'wrong username or password' : 'no page sign-in is configured', ...visitor(req) });
+          activity.record({ kind: 'page.login_failed', actor: 'visitor', number, detail: pass ? 'wrong password' : 'no page password is configured', ...visitor(req) });
           return res.redirect(`/${match[1]}?error=1`);
         }
         activity.record({ kind: 'page.login', actor: 'client', number, ...visitor(req) });
-        res.append('Set-Cookie', pageCookie(number, user, pass));
+        res.append('Set-Cookie', pageCookie(number, pass));
         return res.redirect(`/${match[1]}`);
       }
-      if (!isPageSignedIn(req, number, user, pass)) {
+      if (!isPageSignedIn(req, number, pass)) {
         if (req.method === 'GET' && rest === '/')
           return res.status(401).send(pageLoginForm(match[1], String(req.query.error ?? '')));
         return res.status(401).json({ error: 'Sign-in required' });
