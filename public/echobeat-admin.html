@@ -34,6 +34,8 @@
       box-shadow: 0 8px 24px rgba(15, 23, 42, .25); white-space: normal; }
     .help:hover + .tip, .help:focus + .tip, .tip.open { display: block; }
     .tile .tip { color: #f8fafc; font-size: .8125rem; }
+    th.sortable { cursor: pointer; user-select: none; color: #1d4ed8; }
+    th.sortable:hover { background: #eff6ff; }
     #panel td.when { white-space: nowrap; font-variant-numeric: tabular-nums; }
     .status .tile:nth-child(-n+2) .tip { right: auto; left: 0; }
     .kind { display: inline-block; padding: 0 .5rem; border-radius: 999px; font-size: .75rem; font-weight: 600; background: #f1f5f9; color: #334155; }
@@ -278,6 +280,24 @@
 
   <script>
     var state = { tab: 'clients', overview: null, inbound: null, spam: null };
+    /* Date sorting per tab: false = newest first (the default). */
+    var oldestFirst = { clients: false, unknown: false, spammsgs: false };
+    function byDate(key) {
+      var dir = oldestFirst[state.tab] ? -1 : 1;
+      return function (a, b) {
+        if (!a[key] !== !b[key]) return a[key] ? -1 : 1; // no date: always last
+        return dir * String(b[key] || '').localeCompare(String(a[key] || ''));
+      };
+    }
+    /** A header cell; the sortable one toggles the order when clicked. */
+    function headCell(label, sortable, className) {
+      if (!sortable) return el('th', { className: className || '', scope: 'col' }, [label]);
+      var th = el('th', { className: (className || '') + ' sortable', scope: 'col', title: 'Sort by ' + label.toLowerCase() },
+        [label + (oldestFirst[state.tab] ? ' ▲' : ' ▼')]);
+      th.setAttribute('aria-sort', oldestFirst[state.tab] ? 'ascending' : 'descending');
+      th.onclick = function () { oldestFirst[state.tab] = !oldestFirst[state.tab]; renderTable(); };
+      return th;
+    }
     var $ = function (id) { return document.getElementById(id); };
 
     function el(tag, props, children) {
@@ -375,8 +395,9 @@
       });
       if (!rows.length) return panel.replaceChildren(el('div', { className: 'empty' }, [
         data.items.length ? 'No spam messages match.' : 'No spam yet. Messages from senders flagged as spam, by the spam check or by a person, appear here.']));
+      rows.sort(byDate('at'));
       var head = ['Received', 'Client', 'From', 'Message', 'Flagged by', ''];
-      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) { return el('th', { scope: 'col' }, [h]); }))])]);
+      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) { return headCell(h, h === 'Received'); }))])]);
       var body = el('tbody');
       rows.forEach(function (row) {
         var client = el('td', { className: 'name' }, [
@@ -429,8 +450,9 @@
         return (clientsTab && row.businessName.toLowerCase().includes(query)) ||
           (digits && (number.includes(digits) || (clientsTab && row.forwardToNumber.includes(digits))));
       });
-      if (clientsTab) rows.sort(function (a, b) {
-        return String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.businessName.localeCompare(b.businessName);
+      var sortDate = byDate('lastAt');
+      rows.sort(function (a, b) {
+        return sortDate(a, b) || (clientsTab ? a.businessName.localeCompare(b.businessName) : 0);
       });
 
       var head = clientsTab
@@ -438,7 +460,7 @@
         : ['Number messaged', 'Messages', 'Unread', 'Spam', 'Last message', 'Last opened'];
       var numeric = { Messages: 1, Unread: 1, Spam: 1 };
       var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) {
-        return el('th', { className: numeric[h] ? 'num' : '', scope: 'col' }, [h]);
+        return headCell(h, h === 'Last message', numeric[h] ? 'num' : '');
       }))])]);
       var body = el('tbody');
       rows.forEach(function (row) {
