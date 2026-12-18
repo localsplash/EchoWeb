@@ -78,6 +78,7 @@
         <button role="tab" id="tab-clients" aria-selected="true" aria-controls="panel">Clients</button>
         <button role="tab" id="tab-unknown" aria-selected="false" aria-controls="panel">Unlisted numbers</button>
         <button role="tab" id="tab-tychron" aria-selected="false" aria-controls="tychron">Tychron setup</button>
+        <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam check</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
       <label id="activeOnly"><input type="checkbox" id="onlyActive" /> Only with messages</label>
@@ -141,6 +142,45 @@
           them. It processes everything that was refused, whoever sent it, so use it only after a sign-in mismatch.</p>
         <button type="button" id="replayRejected">Process refused messages</button>
       </div>
+    </section>
+
+    <section id="spamcheck" role="tabpanel" hidden>
+      <div class="card">
+        <h2>How it works</h2>
+        <p class="muted">Every inbound message with text is judged once by Gemini, using the spam prompt, after it is
+          stored. If it is spam, its sender is flagged for that client number: the whole conversation moves to the client's
+          Spam folder, and later messages from that sender go straight there without being checked again. A client (or you)
+          can choose “Not spam” on a conversation; that sender is then never checked again for that number. Messages show in
+          the inbox until they are judged, and any message that cannot be judged stays in the inbox.</p>
+        <p class="muted" id="spamStatus"></p>
+      </div>
+
+      <form class="card" id="spamForm" autocomplete="off">
+        <h2>Settings</h2>
+        <div class="fields">
+          <label>Spam check
+            <span class="row"><input type="checkbox" id="spamEnabled" style="width:auto" /> <span id="spamEnabledText">On</span></span>
+          </label>
+          <label>Gemini API key <span class="src" id="srcSpamKey"></span>
+            <input id="spamKey" type="password" spellcheck="false" autocomplete="new-password" />
+            <small class="muted">Leave blank to keep the saved key.</small></label>
+          <label>Model <span class="src" id="srcSpamModel"></span>
+            <input id="spamModel" spellcheck="false" placeholder="gemini-2.5-flash" />
+            <small class="muted">Leave blank for the default.</small></label>
+        </div>
+        <p class="row">
+          <button type="submit" class="primary">Save changes</button>
+          <span id="spamSaved" class="muted" role="status"></span>
+        </p>
+      </form>
+
+      <form class="card" id="spamTestForm">
+        <h2>Try it</h2>
+        <p class="muted">Sends one sample message to Gemini with the saved key and model. Nothing is recorded.</p>
+        <div class="fields"><label>Sample message
+          <input id="spamSample" value="We can get your business on the first page of Google. Reply YES for a free audit." /></label></div>
+        <p class="row"><button type="submit">Check this message</button> <span id="spamTestResult" role="status"></span></p>
+      </form>
     </section>
 
     <details>
@@ -220,9 +260,9 @@
       });
 
       var head = clientsTab
-        ? ['Business', 'Tracking number', 'Forwards to', 'Messages', 'Unread', 'Last message']
-        : ['Number messaged', 'Messages', 'Unread', 'Last message'];
-      var numeric = { Messages: 1, Unread: 1 };
+        ? ['Business', 'Tracking number', 'Forwards to', 'Messages', 'Unread', 'Spam', 'Last message']
+        : ['Number messaged', 'Messages', 'Unread', 'Spam', 'Last message'];
+      var numeric = { Messages: 1, Unread: 1, Spam: 1 };
       var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) {
         return el('th', { className: numeric[h] ? 'num' : '', scope: 'col' }, [h]);
       }))])]);
@@ -235,7 +275,9 @@
           ? [el('td', { className: 'name' }, [el('a', { href: '/' + number, target: '_blank', rel: 'noopener' }, [row.businessName])]),
              el('td', {}, [link]), el('td', {}, [phone(row.forwardToNumber)])]
           : [el('td', {}, [link])];
-        cells.push(el('td', { className: 'num' }, [String(row.total)]), el('td', { className: 'num' }, [unread]), el('td', {}, [when(row.lastAt)]));
+        var spam = row.spam ? el('span', {}, [String(row.spam)]) : el('span', { className: 'muted' }, ['0']);
+        cells.push(el('td', { className: 'num' }, [String(row.total)]), el('td', { className: 'num' }, [unread]),
+          el('td', { className: 'num' }, [spam]), el('td', {}, [when(row.lastAt)]));
         body.append(el('tr', {}, cells));
       });
       table.append(body);
@@ -267,16 +309,18 @@
       }
     }
 
-    ['clients', 'unknown', 'tychron'].forEach(function (name) {
+    ['clients', 'unknown', 'tychron', 'spam'].forEach(function (name) {
       $('tab-' + name).onclick = function () {
-        ['clients', 'unknown', 'tychron'].forEach(function (other) {
+        ['clients', 'unknown', 'tychron', 'spam'].forEach(function (other) {
           $('tab-' + other).setAttribute('aria-selected', String(other === name));
         });
-        var setup = name === 'tychron';
-        $('tychron').hidden = !setup;
+        var setup = name === 'tychron' || name === 'spam';
+        $('tychron').hidden = name !== 'tychron';
+        $('spamcheck').hidden = name !== 'spam';
         $('panel').hidden = setup;
         $('search').hidden = setup;
         $('activeOnly').hidden = setup || name !== 'clients';
+        if (name === 'spam') return loadSpam();
         if (setup) return loadTychron();
         state.tab = name;
         renderTable();
@@ -341,6 +385,61 @@
       var d = await r.json();
       await loadTychron();
       $('tychronSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+    };
+
+    /* ── Spam check ── */
+    var spamLoaded = null;
+    var SPAM_SOURCES = { admin: 'set here', env: 'from deployment', unset: 'not set', default: 'default' };
+
+    async function loadSpam() {
+      $('spamSaved').textContent = '';
+      var r = await fetch('/admin/api/spam');
+      if (r.status === 401) return location.reload();
+      var d = await r.json();
+      if (!r.ok) { $('spamStatus').textContent = d.error || 'Could not load the spam check settings.'; return; }
+      spamLoaded = d;
+      $('spamEnabled').checked = d.switchedOn;
+      $('spamEnabledText').textContent = d.switchedOn ? 'On' : 'Off';
+      $('spamKey').value = '';
+      $('spamKey').placeholder = d.apiKey.set ? 'Saved (ends ' + d.apiKey.hint.slice(1) + ') — type to replace' : 'Not set — no messages are checked';
+      $('srcSpamKey').textContent = '(' + SPAM_SOURCES[d.apiKey.source] + ')';
+      $('spamModel').value = d.model.source === 'admin' ? d.model.value : '';
+      $('spamModel').placeholder = d.model.value;
+      $('srcSpamModel').textContent = '(' + SPAM_SOURCES[d.model.source] + ')';
+      var lines = [];
+      if (!d.ready) lines.push('The spam tables have not been created: run ./deploy.sh again so the echobeat-migrate job runs.');
+      else if (!d.enabled) lines.push(d.apiKey.set ? 'The spam check is switched off.' : 'No API key: the spam check is not running.');
+      else lines.push('Running with ' + d.model.value + '.');
+      if (d.counts) lines.push('Last 24 hours: ' + d.counts.checkedDay + ' checked, ' + d.counts.spamDay + ' spam, ' +
+        d.counts.failedDay + ' could not be judged. Flagged senders: ' + d.counts.spamNumbers + '; cleared by a person: ' + d.counts.clearedNumbers + '.');
+      if (d.status.lastError) lines.push('Last error (' + when(d.status.lastErrorAt) + '): ' + d.status.lastError);
+      $('spamStatus').textContent = lines.join(' ');
+    }
+
+    $('spamEnabled').onchange = function () { $('spamEnabledText').textContent = this.checked ? 'On' : 'Off'; };
+
+    $('spamForm').onsubmit = async function (event) {
+      event.preventDefault();
+      if (!spamLoaded) return;
+      var body = {};
+      if ($('spamEnabled').checked !== spamLoaded.switchedOn) body.enabled = $('spamEnabled').checked;
+      if ($('spamKey').value.trim()) body.apiKey = $('spamKey').value.trim();
+      var model = $('spamModel').value.trim();
+      if (model !== (spamLoaded.model.source === 'admin' ? spamLoaded.model.value : '')) body.model = model;
+      if (!Object.keys(body).length) { $('spamSaved').textContent = 'Nothing changed.'; return; }
+      var r = await fetch('/admin/api/spam', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      var d = await r.json();
+      await loadSpam();
+      $('spamSaved').textContent = r.ok ? 'Saved ' + new Date().toLocaleTimeString() + '.' : (d.error || 'Not saved.');
+    };
+
+    $('spamTestForm').onsubmit = async function (event) {
+      event.preventDefault();
+      $('spamTestResult').textContent = 'Checking…';
+      var r = await fetch('/admin/api/spam/test', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: $('spamSample').value }) });
+      var d = await r.json();
+      $('spamTestResult').textContent = r.ok ? (d.verdict === 1 ? 'Spam (1)' : 'Not spam (0)') : ('Failed: ' + (d.error || r.status));
     };
 
     $('replayRejected').onclick = async function () {

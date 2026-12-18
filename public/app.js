@@ -225,6 +225,7 @@ function setThreadHeader() {
     menu.classList.add('hidden');
     avatar.classList.add('hidden');
   }
+  renderSpamState();
 }
 
 /* ── Auth ── */
@@ -252,6 +253,56 @@ function startNew() {
 
 /* ── Conversation list ── */
 
+/* ── EchoBeat: Inbox / Spam folders ──
+
+   A conversation is in the Spam folder when its sender is flagged for this
+   number (`spam` on each conversation). Only EchoBeat sets that field, so
+   elsewhere everything stays in one list and the tabs are hidden. */
+const FOLDERS_ON = Boolean(window.ECHO_CONFIG && window.ECHO_CONFIG.ECHOBEAT);
+let currentFolder = 'inbox';
+
+function isSpam(c) { return Number(c && c.spam) === 1; }
+
+function currentIsSpam() {
+  const c = conversationItems.find((item) => String(item.iCustomerNumber) === String(currentCustomer));
+  return isSpam(c);
+}
+
+function setFolder(name) {
+  currentFolder = name === 'spam' ? 'spam' : 'inbox';
+  clearSearch();
+  loadConversations();
+}
+
+function renderFolderTabs(items) {
+  if (!FOLDERS_ON) return;
+  const unread = (list) => list.reduce((n, c) => n + Number(c.unreadCount || 0), 0);
+  const inbox = items.filter((c) => !isSpam(c));
+  const spam = items.filter(isSpam);
+  [['folderInbox', 'Inbox', unread(inbox), 'inbox'], ['folderSpam', 'Spam', spam.length, 'spam']].forEach(([id, label, count, name]) => {
+    const tab = document.getElementById(id);
+    tab.setAttribute('aria-selected', String(currentFolder === name));
+    tab.textContent = label;
+    if (count) {
+      const badge = document.createElement('span');
+      badge.className = 'folder-count';
+      badge.textContent = count;
+      tab.appendChild(badge);
+    }
+  });
+}
+
+/** The banner and menu entries for the open conversation. */
+function renderSpamState() {
+  if (!FOLDERS_ON) return;
+  const spam = Boolean(currentCustomer) && !draftingNew && currentIsSpam();
+  // Inline display rather than utility classes, so this holds even if the
+  // stylesheet has not loaded.
+  document.getElementById('spamBanner').style.display = spam ? 'flex' : 'none';
+  document.getElementById('menuMarkSpam').style.display = spam ? 'none' : 'flex';
+  document.getElementById('menuNotSpam').style.display = spam ? 'flex' : 'none';
+}
+
 async function loadConversations() {
   const r = await fetch('/api/conversations');
   if (r.status === 401) {
@@ -268,13 +319,23 @@ async function loadConversations() {
   if (!r.ok) { console.error('Failed to load conversations', r.status); return; }
   const data = await r.json();
   conversationItems = data.items || [];
+  renderFolderTabs(conversationItems);
+  renderSpamState();
+  const shown = FOLDERS_ON
+    ? conversationItems.filter((c) => isSpam(c) === (currentFolder === 'spam'))
+    : conversationItems;
   const root = document.getElementById('conversations');
   // A background refresh redraws this list; someone scrolled down it should
   // not be thrown back to the top every thirty seconds.
   const listScroll = root.scrollTop;
   root.innerHTML = '';
+  if (FOLDERS_ON && !shown.length) {
+    root.innerHTML = '<div class="p-6 text-sm text-slate-400 text-center">'
+      + (currentFolder === 'spam' ? 'No spam. Messages judged to be spam, and anything from a number marked as spam, appear here.' : 'No messages yet.')
+      + '</div>';
+  }
 
-  for (const c of data.items) {
+  for (const c of shown) {
     const isActive = !draftingNew && String(c.iCustomerNumber) === String(currentCustomer);
     const isUnread = Number(c.unreadCount || 0) > 0;
 
@@ -597,6 +658,18 @@ async function threadMenuAction(action) {
   document.getElementById('threadMenuDropdown').classList.add('hidden');
   if (!currentCustomer) return;
 
+  if (action === 'spam' || action === 'notspam') {
+    const spam = action === 'spam';
+    if (spam && !confirm('Mark this number as spam? Its messages move to the Spam folder, and new ones go straight there.')) return;
+    const r = await fetch('/api/conversations/' + currentCustomer + '/spam', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spam }),
+    });
+    if (!r.ok) { alert('Could not change this number. Please try again.'); return; }
+    currentFolder = spam ? 'spam' : 'inbox';
+    await loadConversations();
+    return;
+  }
+
   if (action === 'unread') {
     await fetch('/api/conversations/' + currentCustomer + '/mark-unread', { method: 'POST' });
     await loadConversations();
@@ -718,6 +791,7 @@ async function openConversation(customer, skipRead) {
     await fetch('/api/conversations/' + customer + '/read', { method: 'POST' });
     await loadConversations();
   }
+  renderSpamState();
 }
 
 /**
