@@ -168,7 +168,7 @@ Deliberately minimal, for a short-lived system:
 Each message a lead sends to a client number is announced to that client's
 `forward_to_number` by one SMS from the tracking number:
 
-    Local Splash lead: View or reply at https://Echobeat.localsplash.com/8022036436
+    Local Splash lead: View or reply at https://echobeat.localsplash.com/8022036436
 
 The message itself is not sent on; the client opens the link. Every message
 gets its own alert, once (a Tychron redelivery or a replay does not repeat it).

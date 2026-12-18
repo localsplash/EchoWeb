@@ -370,8 +370,10 @@
           'Messages EchoBeat received and saved to disk but could not yet write to the database (for example, the database was down). They are retried every minute and are not lost. If this stays above 0 for more than a few minutes, something needs a look; “Retry unprocessed” tries again now.');
         var notStored = i.journal.sinceStart.rejected + i.journal.sinceStart.ignored;
         tile(notStored, 'received but not stored (since restart)', notStored ? 'warn' : '',
-          'Calls from the carrier since EchoService last restarted that did not become a message: refused because the callback user/password did not match, or not readable as a message. Each is kept on disk, not lost. Click to see the reasons.',
+          'Calls from the carrier since EchoService last restarted that did not become a message: refused because the callback user/password did not match, or not readable as a message. Each is kept on disk, not lost. Phone call records are not included (see “phone call records received”). Click to see the reasons.',
           function () { $('problemsBox').open = true; $('problemsBox').scrollIntoView({ behavior: 'smooth' }); });
+        tile(i.journal.sinceStart.call || 0, 'phone call records received (since restart)', '',
+          'Tychron sends a “call detail record” (type cdr) to EchoBeat after each phone call to a client number: who called, when, and how long. These are records of calls, not text messages, so no text was missed. EchoBeat does not handle phone calls: it does not show or forward them, and has no part in whether a call rings through (that is set up in Tychron). Each record is kept on disk. Counted since EchoService last restarted.');
         $('problems').textContent = i.journal.recentProblems.length
           ? i.journal.recentProblems.map(function (p) { return p.at + '  ' + (p.route || '') + '  ' + p.status; }).join('\n')
           : 'None since EchoService last started.';
