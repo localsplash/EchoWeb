@@ -114,18 +114,42 @@ export function parseClients(text: string): {
     seen.add(trackingNumber);
     clients.push({ businessName, trackingNumber, forwardToNumber });
   });
+  // An alert sent to a tracking number would arrive as a new lead there, and be
+  // announced again: a loop.
+  const tracking = new Set(clients.map((client) => client.trackingNumber));
+  clients.forEach((client, index) => {
+    if (tracking.has(client.forwardToNumber) && errors.length < 20)
+      errors.push(
+        `Row ${index + 2}: forward_to_number ${client.forwardToNumber} is a tracking number on this list`,
+      );
+  });
   if (!errors.length && !clients.length) errors.push('The file has no client rows');
   return { clients: errors.length ? [] : clients, errors };
 }
 
-/** The client list, held in memory and kept in one CSV file on a volume. */
+/**
+ * The client list, held in memory and kept in one CSV file on a volume.
+ *
+ * Beside it, `clients.json` holds the same list already validated, for
+ * EchoService's forwarding, which reads the volume and never parses the CSV.
+ * It is rewritten with every upload, and at start when it is missing or older
+ * than the CSV.
+ */
 export class ClientStore {
   private byNumber = new Map<string, Client>();
   loadedAt: string | null = null;
   fault: string | null = null;
+  readonly jsonFile: string;
 
   constructor(private readonly file: string) {
+    this.jsonFile = path.join(path.dirname(file), 'clients.json');
     this.load();
+  }
+
+  private writeJson(clients: Client[], savedAt: string): void {
+    const temporary = `${this.jsonFile}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify({ savedAt, clients }), { mode: 0o600 });
+    fs.renameSync(temporary, this.jsonFile);
   }
 
   private load(): void {
@@ -139,7 +163,10 @@ export class ClientStore {
         this.fault = `The stored client list is invalid: ${errors[0]}`;
         return;
       }
-      this.set(clients, fs.statSync(this.file).mtime);
+      const mtime = fs.statSync(this.file).mtime;
+      this.set(clients, mtime);
+      if (!fs.existsSync(this.jsonFile) || fs.statSync(this.jsonFile).mtimeMs < mtime.getTime())
+        this.writeJson(clients, mtime.toISOString());
     } catch (error) {
       this.fault = `The client list could not be read: ${(error as Error).message}`;
     }
@@ -159,12 +186,15 @@ export class ClientStore {
     const temporary = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, this.file);
-    this.set(clients, new Date());
+    const now = new Date();
+    this.set(clients, now);
+    this.writeJson(clients, now.toISOString());
     return { count: clients.length, errors: [] };
   }
 
+  /** By tracking number, as 11 digits or as the 10 digits after the leading 1. */
   get(trackingNumber: string): Client | undefined {
-    return this.byNumber.get(trackingNumber);
+    return this.byNumber.get(/^\d{10}$/.test(trackingNumber) ? `1${trackingNumber}` : trackingNumber);
   }
 
   all(): Client[] {
@@ -481,6 +511,36 @@ export function registerEchoBeat(
   app.get('/admin/api/spam', requireAdmin, spamProxy('GET', '/api/echobeat/spam'));
   app.put('/admin/api/spam', requireAdmin, spamProxy('PUT', '/api/echobeat/spam'));
   app.post('/admin/api/spam/test', requireAdmin, spamProxy('POST', '/api/echobeat/spam/test'));
+
+  /** Forwarding: mode, recent forwards and Retry, kept by EchoService. */
+  const forwardingProxy =
+    (method: 'GET' | 'PUT' | 'POST', target: (req: express.Request) => string): express.RequestHandler =>
+    async (req, res) => {
+      try {
+        const response = await fetch(new URL(target(req), config().ECHO_SERVICE_BASE_URL), {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: method === 'PUT' ? JSON.stringify({ mode: req.body?.mode }) : method === 'POST' ? '{}' : undefined,
+          signal: AbortSignal.timeout(30_000),
+        });
+        res.set('Cache-Control', 'no-store');
+        res.status(response.status).json(await response.json());
+      } catch {
+        res.status(502).json({ error: 'EchoService did not answer' });
+      }
+    };
+  app.get('/admin/api/forwarding', requireAdmin, forwardingProxy('GET', () => '/api/echobeat/forwarding'));
+  app.put('/admin/api/forwarding', requireAdmin, forwardingProxy('PUT', () => '/api/echobeat/forwarding'));
+  app.post(
+    '/admin/api/forwarding/:messageId/retry',
+    requireAdmin,
+    (req, res, next) => {
+      if (!/^\d{1,18}$/.test(String(req.params.messageId)))
+        return res.status(400).json({ error: 'messageId must be a number' });
+      next();
+    },
+    forwardingProxy('POST', (req) => `/api/echobeat/forwarding/${req.params.messageId}/retry`),
+  );
 
   /** EchoService's own account of what the carrier delivered. */
   app.get('/admin/api/inbound', requireAdmin, async (_req, res) => {

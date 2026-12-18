@@ -2,7 +2,8 @@
 
 A temporary, self-contained deployment that receives Tychron SMS/MMS for a
 fixed list of client tracking numbers and lets each client read and answer
-them at `https://echobeat.localsplash.com/<their 11-digit tracking number>`.
+them at `https://echobeat.localsplash.com/<their tracking number>` (10 digits,
+or 11 with the leading 1).
 
 It runs four long-running containers — `echobeat-web`, `echobeat-service`,
 `echobeat-media` and its own `echobeat-mysql` — and three one-shot database
@@ -120,14 +121,42 @@ Deliberately minimal, for a short-lived system:
 - `/admin` is one shared password (12-hour sign-in). A signed-in admin can open
   any number, listed or not, and does not clear a client's unread marks.
 
-## Not built yet
+## Forwarding
 
-Forwarding inbound messages to `forward_to_number` is intentionally left out
-until receiving is confirmed. The column is loaded and shown in `/admin`.
+Each message a lead sends to a client number is announced to that client's
+`forward_to_number` by one SMS from the tracking number:
+
+    Local Splash lead: View or reply at https://Echobeat.localsplash.com/8022036436
+
+The message itself is not sent on; the client opens the link. Every message
+gets its own alert, once (a Tychron redelivery or a replay does not repeat it).
+Nothing is sent when:
+
+- the sender is flagged as spam for that number, or the spam check judged the
+  message spam. While the spam check is running, each message waits for its
+  verdict before anything is sent; one that cannot be judged after five tries
+  is treated as not spam, as the inbox does. **Not spam** on a sender releases
+  their messages from the last 24 hours;
+- the number is not on the client list, or the text came from the client's
+  own `forward_to_number` (a client list where a forward-to number is also a
+  tracking number is refused on upload, since it would loop);
+- the message is more than 24 hours old, or arrived while forwarding was Off.
+
+`/admin` → **Forwarding** switches it Off (the default), **Dry run** (records
+what would be sent, sends nothing) or On, and lists recent alerts with
+Tychron's delivery result. A send Tychron refused is retried automatically a
+few times; one with no answer or a server error is marked Failed and waits for
+**Retry**, rather than risk a duplicate. Alerts go out through the Tychron API
+token in **Tychron setup**, and are not added to any client's inbox.
+
+EchoService reads the client list from `clients.json`, which EchoWeb writes
+beside the uploaded CSV on the `echobeat-web-data` volume; `service.host.yaml`
+mounts that volume into `echobeat-service` read-only. The forwarding table is
+created by the `echobeat-migrate` job (`EchoService/db/echobeat`).
 
 ## Update
 
 `git -C EchoWeb pull` (and the other two), re-copy the files in step 1 if
 `deploy/echobeat` changed (it did for the spam check: `compose.yaml` and
-`web.host.yaml`), then `./deploy.sh`, or `./deploy.sh echobeat-web`
+`web.host.yaml`; and for forwarding: `service.host.yaml` and `deploy.sh`), then `./deploy.sh`, or `./deploy.sh echobeat-web`
 for one service. Changing a value in `.env` also needs `./deploy.sh`.

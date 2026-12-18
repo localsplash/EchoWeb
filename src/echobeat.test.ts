@@ -84,6 +84,38 @@ describe('client list', () => {
     ]);
     expect(parseClients('name,number\nA,1').errors[0]).toMatch(/first row must name the columns/);
   });
+
+  it('refuses a forward_to_number that is a tracking number on the list, which would loop', () => {
+    const looped = parseClients(`${CSV}\nThird,12025550103,12025550101`);
+    expect(looped.clients).toEqual([]);
+    expect(looped.errors).toEqual(['Row 4: forward_to_number 12025550101 is a tracking number on this list']);
+  });
+
+  it('keeps clients.json beside the CSV for EchoService, written at start and on every upload', async () => {
+    const app = start();
+    const json = () => JSON.parse(fs.readFileSync(path.join(dir, 'clients.json'), 'utf8'));
+    expect(json().clients).toEqual(parseClients(CSV).clients);
+    expect(json().savedAt).toEqual(expect.any(String));
+
+    const cookie = await signIn(app);
+    await request(app)
+      .post('/admin/api/clients')
+      .set('Origin', origin)
+      .set('Cookie', cookie)
+      .set('Content-Type', 'text/csv')
+      .send('business_name,ct_tychron_number,forward_to_number\nNew Client,12025550300,12025550301');
+    expect(json().clients).toEqual([
+      { businessName: 'New Client', trackingNumber: '12025550300', forwardToNumber: '12025550301' },
+    ]);
+    // A rejected upload leaves both files as they were.
+    await request(app)
+      .post('/admin/api/clients')
+      .set('Origin', origin)
+      .set('Cookie', cookie)
+      .set('Content-Type', 'text/csv')
+      .send('business_name,ct_tychron_number,forward_to_number\nBad,123,456');
+    expect(json().clients[0].trackingNumber).toBe('12025550300');
+  });
 });
 
 describe('a client link', () => {
@@ -106,6 +138,16 @@ describe('a client link', () => {
       .send({ text: 'hello', businessNumber: 9999999999 });
     expect(calls[1].url.pathname).toBe('/api/conversations/3105550000/send');
     expect(calls[1].body).toEqual({ text: 'hello', draftMediaIds: [], businessNumber: 2025550102 });
+  });
+
+  it('opens with the 10-digit number too, as the forwarding alert links it', async () => {
+    const app = start();
+    const page = await request(app).get('/2025550101');
+    expect(page.status).toBe(200);
+    expect((await request(app).get('/2025550101/api/business-phones')).body.item.displayName).toBe('Acme Plumbing, Inc.');
+    await request(app).get('/2025550101/api/conversations');
+    expect(calls[0].url.href).toBe('http://echo-service.test/api/conversations?businessNumber=2025550101');
+    expect((await request(app).get('/2025550199')).status).toBe(404);
   });
 
   it('answers an unlisted number, and anything without a number, as not found', async () => {
@@ -243,6 +285,24 @@ describe('/admin', () => {
         { iMessageId: 7, number: '12025550777', businessName: null, from: '13105550001', text: '', mediaCount: 2, at: '2026-12-18T09:00:00.000Z', read: true, flaggedBy: 'manual', flaggedAt: '2026-12-18T09:30:00.000Z' },
       ],
     });
+  });
+
+  it('reads and sets forwarding, and retries a forward, through EchoService, for admins only', async () => {
+    const app = start();
+    expect((await request(app).get('/admin/api/forwarding')).status).toBe(401);
+    expect((await request(app).put('/admin/api/forwarding').set('Origin', origin).send({ mode: 'on' })).status).toBe(401);
+    expect((await request(app).post('/admin/api/forwarding/5/retry').set('Origin', origin)).status).toBe(401);
+    expect(calls).toEqual([]);
+    const cookie = await signIn(app);
+    await request(app).get('/admin/api/forwarding').set('Cookie', cookie);
+    await request(app).put('/admin/api/forwarding').set('Origin', origin).set('Cookie', cookie).send({ mode: 'on', other: 1 });
+    await request(app).post('/admin/api/forwarding/5/retry').set('Origin', origin).set('Cookie', cookie);
+    expect((await request(app).post('/admin/api/forwarding/x/retry').set('Origin', origin).set('Cookie', cookie)).status).toBe(400);
+    expect(calls.map((c) => [c.method, c.url.pathname, c.body])).toEqual([
+      ['GET', '/api/echobeat/forwarding', null],
+      ['PUT', '/api/echobeat/forwarding', { mode: 'on' }],
+      ['POST', '/api/echobeat/forwarding/5/retry', {}],
+    ]);
   });
 
   it('lets an admin clear a sender for one number', async () => {
