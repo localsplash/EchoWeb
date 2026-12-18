@@ -36,6 +36,11 @@ services:
       # The client numbers on Bandwidth; each always has its page. Must match
       # EchoService's ECHOBEAT_BANDWIDTH_NUMBERS (the same .env value).
       ECHOBEAT_BANDWIDTH_NUMBERS: ${ECHOBEAT_BANDWIDTH_NUMBERS:-18776356225,19512214111}
+      # Pages that ask for a username and password. No default sign-in: with
+      # ECHOBEAT_PAGE_USER/PASSWORD blank, nobody can sign in to them.
+      ECHOBEAT_PROTECTED_NUMBERS: ${ECHOBEAT_PROTECTED_NUMBERS:-18776356225,19512214111}
+      ECHOBEAT_PAGE_USER: ${ECHOBEAT_PAGE_USER-}
+      ECHOBEAT_PAGE_PASSWORD: ${ECHOBEAT_PAGE_PASSWORD-}
       ECHO_SERVICE_BASE_URL: ${ECHO_SERVICE_BASE_URL:-http://echobeat-service-private:8080}
       MEDIA_INTERNAL_BASE_URL: ${MEDIA_INTERNAL_BASE_URL:-http://echobeat-media:8082}
     volumes:
