@@ -26,6 +26,25 @@ export interface Client {
   forwardToNumber: string;
 }
 
+/**
+ * The Bandwidth numbers from ECHOBEAT_BANDWIDTH_NUMBERS, as 11 digits. Each is
+ * a client of its own, so its page exists without the client list; a row for
+ * it in the list (with a forward_to_number) takes precedence.
+ */
+export function bandwidthClients(setting: string): Client[] {
+  const seen = new Set<string>();
+  for (const raw of setting.split(/[\s,;]+/)) {
+    const digits = raw.replace(/\D/g, '');
+    const number = digits.length === 10 ? `1${digits}` : digits;
+    if (US_NUMBER.test(number)) seen.add(number);
+  }
+  return [...seen].map((trackingNumber) => ({
+    businessName: `Bandwidth ${trackingNumber.replace(/^1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3')}`,
+    trackingNumber,
+    forwardToNumber: '',
+  }));
+}
+
 export interface EchoBeatRequestState {
   session: PlatformSession;
   admin: boolean;
@@ -137,6 +156,8 @@ export function parseClients(text: string): {
  */
 export class ClientStore {
   private byNumber = new Map<string, Client>();
+  /** Clients that exist without the list: the Bandwidth numbers. Never in clients.json. */
+  private builtIn = new Map<string, Client>();
   loadedAt: string | null = null;
   fault: string | null = null;
   readonly jsonFile: string;
@@ -192,13 +213,21 @@ export class ClientStore {
     return { count: clients.length, errors: [] };
   }
 
+  setBuiltIn(clients: Client[]): void {
+    this.builtIn = new Map(clients.map((client) => [client.trackingNumber, client]));
+  }
+
   /** By tracking number, as 11 digits or as the 10 digits after the leading 1. */
   get(trackingNumber: string): Client | undefined {
-    return this.byNumber.get(/^\d{10}$/.test(trackingNumber) ? `1${trackingNumber}` : trackingNumber);
+    const key = /^\d{10}$/.test(trackingNumber) ? `1${trackingNumber}` : trackingNumber;
+    return this.byNumber.get(key) ?? this.builtIn.get(key);
   }
 
   all(): Client[] {
-    return [...this.byNumber.values()];
+    return [
+      ...this.byNumber.values(),
+      ...[...this.builtIn.values()].filter((client) => !this.byNumber.has(client.trackingNumber)),
+    ];
   }
 }
 
@@ -304,6 +333,9 @@ export function registerEchoBeat(
   config: () => AppConfig,
 ): { guard: express.RequestHandler; clients: ClientStore } {
   const clients = new ClientStore(config().ECHOBEAT_CLIENTS_FILE);
+  const bandwidth = bandwidthClients(config().ECHOBEAT_BANDWIDTH_NUMBERS);
+  const onBandwidth = new Set(bandwidth.map((client) => client.trackingNumber));
+  clients.setBuiltIn(bandwidth);
   const publicDir = path.join(__dirname, '..', 'public');
   const password = () => config().ECHOBEAT_ADMIN_PASSWORD;
   const failures = { count: 0, resetAt: 0 };
@@ -395,7 +427,11 @@ export function registerEchoBeat(
       const list = clients.all().map((client) => {
         const number = Number(client.trackingNumber.slice(1));
         known.add(number);
-        return { ...client, ...shape(stats.get(number)) };
+        return {
+          ...client,
+          carrier: onBandwidth.has(client.trackingNumber) ? 'Bandwidth' : 'Tychron',
+          ...shape(stats.get(number)),
+        };
       });
       const unknown = rows
         .filter((row) => !known.has(Number(row.iBusinessNumber)))
@@ -567,6 +603,32 @@ export function registerEchoBeat(
         },
       );
       res.status(response.status).json(await response.json());
+    } catch {
+      res.status(502).json({ error: 'EchoService did not answer' });
+    }
+  });
+
+  /**
+   * Bandwidth: the numbers, whether EchoService has the account, when
+   * Bandwidth last called, and the two addresses it posts to (on the same
+   * legacy host as Tychron's).
+   */
+  app.get('/admin/api/bandwidth', requireAdmin, async (_req, res) => {
+    try {
+      const response = await fetch(
+        new URL('/api/echobeat/bandwidth', config().ECHO_SERVICE_BASE_URL),
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      const data = (await response.json()) as { callbacks?: Record<string, string> };
+      const legacy = config().ECHOBEAT_TYCHRON_CALLBACK_URL.trim();
+      const host = legacy ? new URL(legacy).origin : config().APP_BASE_URL.replace(/\/+$/, '');
+      res.set('Cache-Control', 'no-store');
+      res.status(response.status).json({
+        ...data,
+        callbackUrls: Object.fromEntries(
+          Object.entries(data.callbacks ?? {}).map(([key, route]) => [key, `${host}${route}`]),
+        ),
+      });
     } catch {
       res.status(502).json({ error: 'EchoService did not answer' });
     }

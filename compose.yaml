@@ -33,6 +33,9 @@ services:
       ECHOBEAT_CLIENTS_FILE: /data/clients.csv
       # The address Tychron posts to, as shown in /admin. Display only.
       ECHOBEAT_TYCHRON_CALLBACK_URL: ${ECHOBEAT_TYCHRON_CALLBACK_URL:-https://mobileapi.localsplash.com/Messaging/WebhookHandlers/MobileMessages}
+      # The client numbers on Bandwidth; each always has its page. Must match
+      # EchoService's ECHOBEAT_BANDWIDTH_NUMBERS (the same .env value).
+      ECHOBEAT_BANDWIDTH_NUMBERS: ${ECHOBEAT_BANDWIDTH_NUMBERS:-18776356225,19512214111}
       ECHO_SERVICE_BASE_URL: ${ECHO_SERVICE_BASE_URL:-http://echobeat-service-private:8080}
       MEDIA_INTERNAL_BASE_URL: ${MEDIA_INTERNAL_BASE_URL:-http://echobeat-media:8082}
     volumes:

@@ -22,7 +22,7 @@ const CSV = [
 let dir: string;
 let calls: Array<{ url: URL; method: string; body: Record<string, unknown> | null }>;
 
-function start() {
+function start(overrides: Partial<AppConfig> = {}) {
   vi.stubEnv('LOG_LEVEL', 'silent');
   vi.stubEnv('SETTINGS_SOURCE', 'env');
   setConfigForTesting({
@@ -31,6 +31,7 @@ function start() {
     ECHOBEAT_CLIENTS_FILE: path.join(dir, 'clients.csv'),
     ECHO_SERVICE_BASE_URL: 'http://echo-service.test',
     APP_BASE_URL: origin,
+    ...overrides,
   } as AppConfig);
   return buildApp();
 }
@@ -208,8 +209,8 @@ describe('/admin', () => {
     expect((await request(app).get('/admin').set('Cookie', cookie)).text).toContain('Unlisted numbers');
     const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
     expect(overview.body.clients).toEqual([
-      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', total: 5, inbound: 4, unread: 2, spam: 1, lastAt: '2026-12-17T10:00:00.000Z' },
-      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', total: 0, inbound: 0, unread: 0, spam: 0, lastAt: null },
+      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', carrier: 'Tychron', total: 5, inbound: 4, unread: 2, spam: 1, lastAt: '2026-12-17T10:00:00.000Z' },
+      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', carrier: 'Tychron', total: 0, inbound: 0, unread: 0, spam: 0, lastAt: null },
     ]);
     expect(overview.body.unknown).toEqual([
       { number: '12025550777', total: 1, inbound: 1, unread: 1, spam: 0, lastAt: '2026-12-17T11:00:00.000Z' },
@@ -335,5 +336,64 @@ describe('/admin', () => {
     expect((await request(app).get('/12025550300')).status).toBe(200);
     expect((await request(app).get('/12025550101')).status).toBe(404);
     expect((await request(app).post('/admin/api/clients').set('Origin', origin).send('x')).status).toBe(401);
+  });
+});
+
+describe('the Bandwidth numbers', () => {
+  const numbers = { ECHOBEAT_BANDWIDTH_NUMBERS: '18776356225, 9512214111' };
+
+  it('each has its own page without the client list, and never reaches clients.json', async () => {
+    const app = start(numbers);
+    const page = await request(app).get('/18776356225/');
+    expect(page.status).toBe(200);
+    const phone = await request(app).get('/19512214111/api/business-phones');
+    expect(phone.body.item).toEqual({ iBusinessNumber: 9512214111, displayName: 'Bandwidth (951) 221-4111' });
+    await request(app).get('/18776356225/api/conversations');
+    expect(calls.at(-1)?.url.searchParams.get('businessNumber')).toBe('8776356225');
+    // Not a Bandwidth number, not listed: still a mistyped link.
+    expect((await request(app).get('/18005550000/')).status).toBe(404);
+    // Forwarding reads clients.json; a Bandwidth number is forwarded only once
+    // the client list gives it a forward-to number.
+    const json = JSON.parse(fs.readFileSync(path.join(dir, 'clients.json'), 'utf8'));
+    expect(json.clients.map((client: { trackingNumber: string }) => client.trackingNumber)).toEqual(['12025550101', '12025550102']);
+  });
+
+  it('are listed in /admin as Bandwidth clients, and a client-list row for one wins', async () => {
+    fs.writeFileSync(path.join(dir, 'clients.csv'), `${CSV}\nToll Free Leads,18776356225,12025550903`);
+    const app = start(numbers);
+    const cookie = await signIn(app);
+    const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
+    const rows = overview.body.clients.map((row: Record<string, string>) => [row.businessName, row.trackingNumber, row.carrier]);
+    expect(rows).toEqual([
+      ['Acme Plumbing, Inc.', '12025550101', 'Tychron'],
+      ['Second Shop', '12025550102', 'Tychron'],
+      ['Toll Free Leads', '18776356225', 'Bandwidth'],
+      ['Bandwidth (951) 221-4111', '19512214111', 'Bandwidth'],
+    ]);
+  });
+
+  it('/admin shows the addresses Bandwidth posts to, on the legacy host', async () => {
+    const app = start({
+      ...numbers,
+      ECHOBEAT_TYCHRON_CALLBACK_URL: 'https://mobileapi.localsplash.com/Messaging/WebhookHandlers/MobileMessages',
+    });
+    const cookie = await signIn(app);
+    vi.stubGlobal('fetch', async (input: URL | string) => {
+      calls.push({ url: new URL(String(input)), method: 'GET', body: null });
+      return new Response(JSON.stringify({
+        numbers: ['18776356225', '19512214111'],
+        callbacks: {
+          inbound: '/Messaging/WebhookHandlers/BandwidthMessages',
+          status: '/Messaging/WebhookHandlers/BandwidthDeliveryReceipts',
+        },
+      }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    expect((await request(app).get('/admin/api/bandwidth')).status).toBe(401);
+    const status = await request(app).get('/admin/api/bandwidth').set('Cookie', cookie);
+    expect(calls.at(-1)?.url.pathname).toBe('/api/echobeat/bandwidth');
+    expect(status.body.callbackUrls).toEqual({
+      inbound: 'https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthMessages',
+      status: 'https://mobileapi.localsplash.com/Messaging/WebhookHandlers/BandwidthDeliveryReceipts',
+    });
   });
 });

@@ -13,6 +13,9 @@ settings from the environment and uses neither NocoDB nor Identity:
   status. It is also where the client list CSV is uploaded and where the
   Tychron setup (callback addresses, callback user/password, API token) is
   shown and edited.
+- `ECHOBEAT_BANDWIDTH_NUMBERS` (8776356225 and 9512214111 by default) are
+  Bandwidth numbers: each always has its page at `/<number>`, and replies
+  through Bandwidth. `/admin` → **Bandwidth** shows their setup.
 - Messages and conversations cannot be deleted.
 
 The code is in [`src/echobeat.ts`](src/echobeat.ts); deployment is in
