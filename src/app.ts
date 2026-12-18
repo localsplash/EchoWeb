@@ -599,6 +599,27 @@ export function buildApp() {
     },
   );
 
+  // EchoBeat: a person marks a sender as spam (true), not spam (false), or
+  // undecided (null). EchoService refuses it where its tables do not exist.
+  app.post('/api/conversations/:customer/spam', async (req, res, next) => {
+    try {
+      const spam = req.body?.spam;
+      if (spam !== true && spam !== false && spam !== null)
+        return res.status(400).json({ error: 'spam must be true, false or null' });
+      const session = await resolveSession(req);
+      const result = await proxyEchoService(
+        loadConfig(),
+        session,
+        `/api/conversations/${encodeURIComponent(req.params.customer)}/spam`,
+        'POST',
+        { spam },
+      );
+      return res.status(result.status).json(result.data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.delete('/api/messages/:messageId', async (req, res, next) => {
     try {
       const session = await resolveSession(req);

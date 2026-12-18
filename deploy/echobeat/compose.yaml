@@ -20,6 +20,27 @@ include:
       - db.host.yaml
 
 services:
+  # EchoBeat's own tables (spam check), from EchoService/db/echobeat, applied
+  # after echo_db's migrations by the same runner and recorded in the same
+  # ledger. Each file runs once.
+  echobeat-migrate:
+    image: mysql:8.4
+    restart: "no"
+    entrypoint: ["bash", "/scripts/migrate.sh"]
+    depends_on:
+      echo-migrate:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: ${ECHO_DB_HOST:?ECHO_DB_HOST}
+      DB_USER: ${MYSQL_ADMIN_USER:-root}
+      MYSQL_PWD: ${MYSQL_ADMIN_PASSWORD:?MYSQL_ADMIN_PASSWORD}
+      MYSQL_DATABASE: ${ECHO_DB_NAME:-echo_db}
+      MIGRATIONS_DIR: /init
+    volumes:
+      - ./EchoService/db/echobeat:/init:ro
+      - ../AidaPlatformDB/echo/scripts:/scripts:ro
+    networks: [echo]
+
   echobeat-mysql:
     image: mysql:8.4
     container_name: echobeat-mysql

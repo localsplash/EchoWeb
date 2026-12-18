@@ -4,8 +4,11 @@ A temporary, self-contained deployment that receives Tychron SMS/MMS for a
 fixed list of client tracking numbers and lets each client read and answer
 them at `https://echobeat.localsplash.com/<their 11-digit tracking number>`.
 
-It runs five containers: `echobeat-web`, `echobeat-service`, `echobeat-media`,
-its own `echobeat-mysql`, and two one-shot database jobs from AidaPlatformDB.
+It runs four long-running containers — `echobeat-web`, `echobeat-service`,
+`echobeat-media` and its own `echobeat-mysql` — and three one-shot database
+jobs: `echo-migrate` and `echo-db-users` from AidaPlatformDB, and
+`echobeat-migrate`, which adds EchoBeat's own tables from
+`EchoService/db/echobeat`.
 There is no NocoDB and no Identity. Every name is `echobeat-*`, so it can share
 a Docker host and proxy network with a standard Echo stack.
 
@@ -71,6 +74,23 @@ Then text one of the client numbers and open its link. `/admin` shows when
 Tychron last called, how many messages are waiting to be stored, and any that
 were received but could not be stored.
 
+## Spam check
+
+Each inbound message with text is judged once by Gemini against the spam
+prompt (`EchoService/src/spamPrompt.js`), after it is stored. A message judged
+spam flags its sender for that client number: the conversation is hidden from
+the client's list unless they check **Spam** (under the search bar, next to
+"Messages"), where it is listed with a spam flag. That sender's later messages
+are treated as spam without another check. Clients and admins can mark a conversation **Mark as
+spam** or **Not spam**; "Not spam" exempts that sender for that number from
+future checks. Messages show in the inbox until judged; one that cannot be
+judged (Gemini down, after five tries) stays in the inbox.
+
+Set the Gemini API key at `/admin` → **Spam check** (or `GEMINI_API_KEY` in
+`.env`). Without a key nothing is checked. Only the message text is sent to
+Google, never phone numbers. Use a paid-tier key: on Google's free tier,
+submitted content may be used to improve their products.
+
 ## How messages are kept
 
 EchoService appends every Tychron request to
@@ -103,5 +123,6 @@ until receiving is confirmed. The column is loaded and shown in `/admin`.
 ## Update
 
 `git -C EchoWeb pull` (and the other two), re-copy the files in step 1 if
-`deploy/echobeat` changed, then `./deploy.sh`, or `./deploy.sh echobeat-web`
+`deploy/echobeat` changed (it did for the spam check: `compose.yaml` and
+`web.host.yaml`), then `./deploy.sh`, or `./deploy.sh echobeat-web`
 for one service. Changing a value in `.env` also needs `./deploy.sh`.

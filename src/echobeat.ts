@@ -258,7 +258,14 @@ interface MessageStats extends mysql.RowDataPacket {
   total: number;
   inbound: number;
   unread: number;
+  spam?: number;
   lastAt: Date | null;
+}
+
+/** MySQL's "no such table": the EchoBeat spam tables are not there yet. */
+function isMissingTable(error: unknown): boolean {
+  const e = error as { code?: string; errno?: number };
+  return e?.code === 'ER_NO_SUCH_TABLE' || e?.errno === 1146;
 }
 
 export function registerEchoBeat(
@@ -318,20 +325,40 @@ export function registerEchoBeat(
 
   app.get('/admin/api/overview', requireAdmin, async (_req, res, next) => {
     try {
-      const [rows] = await db.query<MessageStats[]>(
-        `SELECT iBusinessNumber,
-                COUNT(*) AS total,
-                SUM(bInbound = 1) AS inbound,
-                SUM(bInbound = 1 AND bIsRead = 0) AS unread,
-                MAX(dtCreated) AS lastAt
-           FROM sms_tbl_Message
-          GROUP BY iBusinessNumber`,
-      );
+      // Unread leaves out spam; spam counts inbound messages from flagged
+      // senders. Without the spam tables, the counts are as before.
+      let rows: MessageStats[];
+      try {
+        [rows] = await db.query<MessageStats[]>(
+          `SELECT m.iBusinessNumber,
+                  COUNT(*) AS total,
+                  SUM(m.bInbound = 1) AS inbound,
+                  SUM(m.bInbound = 1 AND m.bIsRead = 0 AND COALESCE(s.bSpam, 0) = 0) AS unread,
+                  SUM(m.bInbound = 1 AND COALESCE(s.bSpam, 0) = 1) AS spam,
+                  MAX(m.dtCreated) AS lastAt
+             FROM sms_tbl_Message m
+             LEFT JOIN echobeat_tbl_SpamNumber s
+               ON s.iBusinessNumber = m.iBusinessNumber AND s.iCustomerNumber = m.iCustomerNumber
+            GROUP BY m.iBusinessNumber`,
+        );
+      } catch (error) {
+        if (!isMissingTable(error)) throw error;
+        [rows] = await db.query<MessageStats[]>(
+          `SELECT iBusinessNumber,
+                  COUNT(*) AS total,
+                  SUM(bInbound = 1) AS inbound,
+                  SUM(bInbound = 1 AND bIsRead = 0) AS unread,
+                  MAX(dtCreated) AS lastAt
+             FROM sms_tbl_Message
+            GROUP BY iBusinessNumber`,
+        );
+      }
       const stats = new Map(rows.map((row) => [Number(row.iBusinessNumber), row]));
       const shape = (row?: MessageStats) => ({
         total: Number(row?.total ?? 0),
         inbound: Number(row?.inbound ?? 0),
         unread: Number(row?.unread ?? 0),
+        spam: Number(row?.spam ?? 0),
         lastAt: row?.lastAt ?? null,
       });
       const known = new Set<number>();
@@ -362,6 +389,26 @@ export function registerEchoBeat(
       next(error);
     }
   });
+
+  /** Spam check settings and counts, kept by EchoService. */
+  const spamProxy = (method: 'GET' | 'PUT' | 'POST', target: string): express.RequestHandler =>
+    async (req, res) => {
+      try {
+        const response = await fetch(new URL(target, config().ECHO_SERVICE_BASE_URL), {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: method === 'GET' ? undefined : JSON.stringify(req.body ?? {}),
+          signal: AbortSignal.timeout(30_000),
+        });
+        res.set('Cache-Control', 'no-store');
+        res.status(response.status).json(await response.json());
+      } catch {
+        res.status(502).json({ error: 'EchoService did not answer' });
+      }
+    };
+  app.get('/admin/api/spam', requireAdmin, spamProxy('GET', '/api/echobeat/spam'));
+  app.put('/admin/api/spam', requireAdmin, spamProxy('PUT', '/api/echobeat/spam'));
+  app.post('/admin/api/spam/test', requireAdmin, spamProxy('POST', '/api/echobeat/spam/test'));
 
   /** EchoService's own account of what the carrier delivered. */
   app.get('/admin/api/inbound', requireAdmin, async (_req, res) => {

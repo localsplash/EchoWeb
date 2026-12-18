@@ -119,6 +119,23 @@ describe('a client link', () => {
     expect(calls).toEqual([]);
   });
 
+  it('lets the client mark a sender as spam or not spam, and nothing else', async () => {
+    const app = start();
+    const marked = await request(app)
+      .post('/12025550101/api/conversations/3105550000/spam')
+      .set('Origin', origin)
+      .send({ spam: true, businessNumber: 9999999999 });
+    expect(marked.status).toBe(200);
+    expect(calls[0].url.href).toBe('http://echo-service.test/api/conversations/3105550000/spam');
+    expect(calls[0].body).toEqual({ spam: true, businessNumber: 2025550101 });
+    await request(app).post('/12025550101/api/conversations/3105550000/spam').set('Origin', origin).send({ spam: false });
+    expect(calls[1].body).toEqual({ spam: false, businessNumber: 2025550101 });
+    const bad = await request(app).post('/12025550101/api/conversations/3105550000/spam').set('Origin', origin).send({ spam: 'yes' });
+    expect(bad.status).toBe(400);
+    expect((await request(app).post('/12025550199/api/conversations/3105550000/spam').set('Origin', origin).send({ spam: true })).status).toBe(404);
+    expect(calls).toHaveLength(2);
+  });
+
   it('never deletes messages or conversations', async () => {
     const app = start();
     const gone = await request(app).delete('/12025550101/api/conversations/3105550000').set('Origin', origin);
@@ -143,17 +160,17 @@ describe('/admin', () => {
     const app = start();
     const cookie = await signIn(app);
     fake.rows = [
-      { iBusinessNumber: 2025550101, total: 5, inbound: 4, unread: 2, lastAt: '2026-12-17T10:00:00.000Z' },
+      { iBusinessNumber: 2025550101, total: 5, inbound: 4, unread: 2, spam: 1, lastAt: '2026-12-17T10:00:00.000Z' },
       { iBusinessNumber: 2025550777, total: 1, inbound: 1, unread: 1, lastAt: '2026-12-17T11:00:00.000Z' },
     ];
     expect((await request(app).get('/admin').set('Cookie', cookie)).text).toContain('Unlisted numbers');
     const overview = await request(app).get('/admin/api/overview').set('Cookie', cookie);
     expect(overview.body.clients).toEqual([
-      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', total: 5, inbound: 4, unread: 2, lastAt: '2026-12-17T10:00:00.000Z' },
-      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', total: 0, inbound: 0, unread: 0, lastAt: null },
+      { businessName: 'Acme Plumbing, Inc.', trackingNumber: '12025550101', forwardToNumber: '12025550901', total: 5, inbound: 4, unread: 2, spam: 1, lastAt: '2026-12-17T10:00:00.000Z' },
+      { businessName: 'Second Shop', trackingNumber: '12025550102', forwardToNumber: '12025550902', total: 0, inbound: 0, unread: 0, spam: 0, lastAt: null },
     ]);
     expect(overview.body.unknown).toEqual([
-      { number: '12025550777', total: 1, inbound: 1, unread: 1, lastAt: '2026-12-17T11:00:00.000Z' },
+      { number: '12025550777', total: 1, inbound: 1, unread: 1, spam: 0, lastAt: '2026-12-17T11:00:00.000Z' },
     ]);
   });
 
@@ -191,6 +208,22 @@ describe('/admin', () => {
     expect(calls[1].method).toBe('PUT');
     // Only known text fields travel on; an empty string means "clear".
     expect(calls[1].body).toEqual({ apiToken: 'new-token', webhookUser: '' });
+  });
+
+  it('reads, saves and tests the spam check settings through EchoService, for admins only', async () => {
+    const app = start();
+    expect((await request(app).get('/admin/api/spam')).status).toBe(401);
+    expect((await request(app).put('/admin/api/spam').set('Origin', origin).send({ enabled: false })).status).toBe(401);
+    expect(calls).toEqual([]);
+    const cookie = await signIn(app);
+    await request(app).get('/admin/api/spam').set('Cookie', cookie);
+    await request(app).put('/admin/api/spam').set('Origin', origin).set('Cookie', cookie).send({ enabled: false, model: 'gemini-x' });
+    await request(app).post('/admin/api/spam/test').set('Origin', origin).set('Cookie', cookie).send({ text: 'Buy SEO' });
+    expect(calls.map((c) => [c.method, c.url.pathname, c.body])).toEqual([
+      ['GET', '/api/echobeat/spam', null],
+      ['PUT', '/api/echobeat/spam', { enabled: false, model: 'gemini-x' }],
+      ['POST', '/api/echobeat/spam/test', { text: 'Buy SEO' }],
+    ]);
   });
 
   it('replaces the client list from an uploaded CSV, keeping the old one when the new one is invalid', async () => {
