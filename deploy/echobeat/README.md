@@ -207,6 +207,32 @@ beside the uploaded CSV on the `echobeat-web-data` volume; `service.host.yaml`
 mounts that volume into `echobeat-service` read-only. The forwarding table is
 created by the `echobeat-migrate` job (`EchoService/db/echobeat`).
 
+## Website form fills (Duda)
+
+Duda's form-submission webhook posts to
+`https://echobeat.localsplash.com/v1/duda/form-submissions/<DUDA_WEBHOOK_SECRET>`.
+Forward that path, and only that path, on `echobeat.localsplash.com` to
+`echobeat-service:8080` (see [`echobeat.nginx.conf`](echobeat.nginx.conf)), and set
+`DUDA_WEBHOOK_SECRET`, `DUDA_API_USER` and `DUDA_API_PASSWORD` in `.env`.
+
+Each submission is matched by the site's own contact number (from the site in
+Duda, not the number the visitor typed) to a tracking number on the client
+list. A lead that the spam check passes is texted once to that client's
+forward-to number:
+
+    Local Splash: You have a new lead from your website:
+    Name: Jane Doe
+    Phone: (555) 555-0100
+    Email: jane@example.com
+    Message: I need a new roof.
+
+Lines with no value are left out; a submission with none of the four is not
+texted. `/admin` → **Form fills** lists every submission received (site,
+site number, client, lead, spam verdict, what was sent, and Duda's raw
+payload), switches it Off (the default), **Dry run** or On, and retries a
+failed text. It has its own table and mode, and does not affect SMS
+forwarding or the carrier webhooks.
+
 ## Update
 
 `git -C EchoWeb pull` (and the other two), re-copy the files in step 1 if

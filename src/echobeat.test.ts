@@ -309,6 +309,24 @@ describe('/admin', () => {
     ]);
   });
 
+  it('reads and sets form fill forwarding, and retries a form fill, through EchoService, for admins only', async () => {
+    const app = start();
+    expect((await request(app).get('/admin/api/formfills')).status).toBe(401);
+    expect((await request(app).put('/admin/api/formfills').set('Origin', origin).send({ mode: 'on' })).status).toBe(401);
+    expect((await request(app).post('/admin/api/formfills/5/retry').set('Origin', origin)).status).toBe(401);
+    expect(calls).toEqual([]);
+    const cookie = await signIn(app);
+    await request(app).get('/admin/api/formfills').set('Cookie', cookie);
+    await request(app).put('/admin/api/formfills').set('Origin', origin).set('Cookie', cookie).send({ mode: 'dry-run', other: 1 });
+    await request(app).post('/admin/api/formfills/5/retry').set('Origin', origin).set('Cookie', cookie);
+    expect((await request(app).post('/admin/api/formfills/x/retry').set('Origin', origin).set('Cookie', cookie)).status).toBe(400);
+    expect(calls.map((c) => [c.method, c.url.pathname, c.body])).toEqual([
+      ['GET', '/api/echobeat/formfills', null],
+      ['PUT', '/api/echobeat/formfills', { mode: 'dry-run' }],
+      ['POST', '/api/echobeat/formfills/5/retry', {}],
+    ]);
+  });
+
   it('lets an admin clear a sender for one number', async () => {
     const app = start();
     const post = (body: object, cookie?: string) => {
