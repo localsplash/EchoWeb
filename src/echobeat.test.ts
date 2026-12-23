@@ -327,6 +327,25 @@ describe('/admin', () => {
     ]);
   });
 
+  it('keeps VibeSite form fills apart from Duda ones, for admins only', async () => {
+    const app = start();
+    const path = '/admin/api/vibesite-formfills';
+    expect((await request(app).get(path)).status).toBe(401);
+    expect((await request(app).put(path).set('Origin', origin).send({ mode: 'on' })).status).toBe(401);
+    expect((await request(app).post(`${path}/5/retry`).set('Origin', origin)).status).toBe(401);
+    expect(calls).toEqual([]);
+    const cookie = await signIn(app);
+    await request(app).get(path).set('Cookie', cookie);
+    await request(app).put(path).set('Origin', origin).set('Cookie', cookie).send({ mode: 'dry-run', other: 1 });
+    await request(app).post(`${path}/5/retry`).set('Origin', origin).set('Cookie', cookie);
+    expect((await request(app).post(`${path}/x/retry`).set('Origin', origin).set('Cookie', cookie)).status).toBe(400);
+    expect(calls.map((c) => [c.method, c.url.pathname, c.body])).toEqual([
+      ['GET', '/api/echobeat/vibesite-formfills', null],
+      ['PUT', '/api/echobeat/vibesite-formfills', { mode: 'dry-run' }],
+      ['POST', '/api/echobeat/vibesite-formfills/5/retry', {}],
+    ]);
+  });
+
   it('lets an admin clear a sender for one number', async () => {
     const app = start();
     const post = (body: object, cookie?: string) => {

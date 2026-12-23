@@ -233,6 +233,45 @@ payload), switches it Off (the default), **Dry run** or On, and retries a
 failed text. It has its own table and mode, and does not affect SMS
 forwarding or the carrier webhooks.
 
+## Website form fills (VibeSite)
+
+`vibesite-lead-submit`, the lead service behind every VibeSite, posts each lead
+it accepts to `https://echobeat.localsplash.com/v1/vibesite/form-submissions/`,
+signed with a key only the two servers hold: `VIBESITE_WEBHOOK_SECRET` in
+`.env`, `ECHOBEAT_WEBHOOK_SECRET` there. Create it once with
+`openssl rand -hex 32`. Forward that path, and only that path, on
+`echobeat.localsplash.com` to EchoService: the rule for Apache is in
+[`echobeat.apache.conf`](echobeat.apache.conf).
+
+Each submission carries the site's call tracking number. It is matched to the
+client list, and the client's own number comes from that list and nowhere else:
+the lead service never knows it, and `/admin` and the logs show its last four
+digits only.
+
+`/admin` → **VibeSite form fills** has its own list, counts and Off (the
+default) / **Dry run** / On switch, apart from Duda's. The text, the spam check
+and the once-only sending are the same. **Retry** is offered only for a text
+whose outcome is unknown, never for one the carrier refused.
+
+The first deployment needs a full `./deploy.sh`, which creates the table;
+`./deploy.sh echobeat-service` alone does not run the database job.
+
+### Roll back
+
+Set **VibeSite form fills** to Off: that stops texts at once, and submissions
+are still kept. To go back to earlier versions, check out the commits that were
+running before and deploy them:
+
+```sh
+git -C EchoService checkout <previous commit>
+git -C EchoWeb checkout <previous commit>
+./deploy.sh
+```
+
+Leave `echobeat_tbl_VibeSiteFormFill` and its line in the migration ledger in
+place: earlier versions do not use them, and deploying forward again picks up
+where it left off.
+
 ## Update
 
 `git -C EchoWeb pull` (and the other two), re-copy the files in step 1 if
