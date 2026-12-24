@@ -58,6 +58,9 @@
     th { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: #64748b; background: #f8fafc;
       position: sticky; top: 0; }
     td.name { white-space: normal; min-width: 14rem; }
+    #vsTable td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+    #vsTable td.name { min-width: 9rem; }
+    #vsTable button { white-space: nowrap; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     tr:last-child td { border-bottom: 0; }
     a { color: #1d4ed8; }
@@ -106,6 +109,7 @@
         <button role="tab" id="tab-spam" aria-selected="false" aria-controls="spamcheck">Spam settings</button>
         <button role="tab" id="tab-forwarding" aria-selected="false" aria-controls="forwarding">Forwarding</button>
         <button role="tab" id="tab-formfills" aria-selected="false" aria-controls="formfills">Form fills</button>
+        <button role="tab" id="tab-vibesite" aria-selected="false" aria-controls="vibesite">VibeSite form fills</button>
         <button role="tab" id="tab-bandwidth" aria-selected="false" aria-controls="bandwidth">Bandwidth</button>
       </div>
       <input type="search" id="search" placeholder="Search name or number" aria-label="Search" />
@@ -298,6 +302,34 @@
       </form>
 
       <div class="table" id="ffTable"></div>
+    </section>
+
+    <section id="vibesite" role="tabpanel" hidden>
+      <div class="card">
+        <h2>How it works</h2>
+        <p class="muted">Every lead form submitted on a VibeSite website is listed here. The site's call tracking number is
+          looked up on the client list; for a client, the message text goes through the spam check, and a lead that is not
+          spam is texted once from the tracking number to the client's forward-to number, starting
+          <code id="vsPrefix"></code>. Forward-to numbers come only from the client list. Numbers are shown here by their
+          last four digits.</p>
+        <p class="muted" id="vsStatus"></p>
+      </div>
+
+      <form class="card" id="vsForm">
+        <h2>VibeSite form fill forwarding</h2>
+        <p class="row">
+          <label><input type="radio" name="vsMode" value="off" /> Off</label>
+          <label><input type="radio" name="vsMode" value="dry-run" /> Dry run <span class="muted">(match and check, record what would be sent, send nothing)</span></label>
+          <label><input type="radio" name="vsMode" value="on" /> On</label>
+        </p>
+        <p class="row">
+          <button type="submit" class="primary">Save</button>
+          <span id="vsSaved" class="muted" role="status"></span>
+        </p>
+        <p class="muted">Separate from the Duda form fills. Turning it on from Off does not text submissions that arrived while it was off.</p>
+      </form>
+
+      <div class="table" id="vsTable"></div>
     </section>
 
     <p id="activityMore" hidden><button type="button" id="activityMoreButton">Show older</button> <span class="muted" id="activityNote"></span></p>
@@ -544,17 +576,18 @@
       }
     }
 
-    var TABS = ['clients', 'unknown', 'spammsgs', 'activity', 'tychron', 'spam', 'forwarding', 'formfills', 'bandwidth'];
+    var TABS = ['clients', 'unknown', 'spammsgs', 'activity', 'tychron', 'spam', 'forwarding', 'formfills', 'vibesite', 'bandwidth'];
     TABS.forEach(function (name) {
       $('tab-' + name).onclick = function () {
         TABS.forEach(function (other) {
           $('tab-' + other).setAttribute('aria-selected', String(other === name));
         });
-        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding' || name === 'formfills' || name === 'bandwidth';
+        var setup = name === 'tychron' || name === 'spam' || name === 'forwarding' || name === 'formfills' || name === 'vibesite' || name === 'bandwidth';
         $('tychron').hidden = name !== 'tychron';
         $('spamcheck').hidden = name !== 'spam';
         $('forwarding').hidden = name !== 'forwarding';
         $('formfills').hidden = name !== 'formfills';
+        $('vibesite').hidden = name !== 'vibesite';
         $('bandwidth').hidden = name !== 'bandwidth';
         $('panel').hidden = setup;
         $('search').hidden = setup;
@@ -565,6 +598,7 @@
         if (name === 'spam') return loadSpam();
         if (name === 'forwarding') return loadForwarding();
         if (name === 'formfills') return loadFormFills();
+        if (name === 'vibesite') return loadVibeSite();
         if (name === 'bandwidth') return loadBandwidth();
         if (setup) return loadTychron();
         state.tab = name;
@@ -953,6 +987,96 @@
       var d = await r.json();
       await loadFormFills();
       $('ffSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
+    };
+
+    /* ── Form fills (VibeSite): its own data, mode and Retry ── */
+    var vsLoaded = null;
+
+    async function loadVibeSite() {
+      var r = await fetch('/admin/api/vibesite-formfills');
+      if (r.status === 401) return location.reload();
+      var d = await r.json();
+      if (!r.ok) { $('vsStatus').textContent = d.error || 'Could not load VibeSite form fills.'; return; }
+      vsLoaded = d;
+      $('vsPrefix').textContent = d.prefix;
+      document.querySelectorAll('input[name=vsMode]').forEach(function (input) { input.checked = input.value === d.mode; });
+      var lines = [];
+      if (!d.ready) lines.push('The VibeSite form-fill table has not been created: run ./deploy.sh again so the echobeat-migrate job runs.');
+      if (!d.configured.secret) lines.push('VIBESITE_WEBHOOK_SECRET is not set, or is under 32 characters: submissions are refused.');
+      lines.push('Now: ' + ({ off: 'Off', 'dry-run': 'Dry run', on: 'On' })[d.mode] + (d.mode !== 'off' && d.since ? ', for submissions since ' + when(d.since) : '') + '.');
+      if (d.clientList.fault) lines.push(d.clientList.fault + '.');
+      else lines.push('Client list: ' + d.clientList.count + ' numbers.');
+      lines.push(d.spamCheckActive ? 'The spam check is running: each lead waits for its verdict.' : 'The spam check is not running: leads are texted without it.');
+      var s = d.status.sinceStart;
+      lines.push(d.status.lastCallAt
+        ? 'Since EchoService started: ' + s.calls + ' call(s), ' + s.stored + ' stored, ' + s.duplicate + ' repeated, ' +
+          (s.refused + s.ignored) + ' refused, ' + s.failed + ' not stored. Last call: ' + when(d.status.lastCallAt) + '.'
+        : 'No VibeSite submission has arrived since EchoService started.');
+      var c = d.counts || {};
+      var total = Object.keys(c).reduce(function (sum, k) { return sum + c[k]; }, 0);
+      lines.push('Last 24 hours: ' + total + ' received, ' + (c.sent || 0) + ' texted, ' + (c['dry-run'] || 0) + ' dry run, ' + (c.spam || 0) + ' spam, ' +
+        (c.unmatched || 0) + ' not a client, ' + (c.failed || 0) + ' failed.');
+      if (d.status.lastError) lines.push('Last error (' + when(d.status.lastErrorAt) + '): ' + d.status.lastError);
+      $('vsStatus').textContent = lines.join(' ');
+      renderVibeSite();
+    }
+
+    function renderVibeSite() {
+      var rows = (vsLoaded && vsLoaded.recent) || [];
+      if (!rows.length) return $('vsTable').replaceChildren(el('div', { className: 'empty' }, ['No VibeSite submissions yet.']));
+      var head = ['Received', 'Website', 'Tracking no.', 'Client', 'Lead', 'Spam', 'Status', ''];
+      var table = el('table', {}, [el('thead', {}, [el('tr', {}, head.map(function (h) { return el('th', { scope: 'col' }, [h]); }))])]);
+      var body = el('tbody');
+      rows.forEach(function (row) {
+        var action = el('td');
+        if (row.canRetry) {
+          var button = el('button', { type: 'button', textContent: 'Retry', title: 'Send this lead again' });
+          button.onclick = async function () {
+            if (!confirm('This lead may already have reached the client (' + row.forwardTo + '). Send it again?')) return;
+            button.disabled = true;
+            var r = await fetch('/admin/api/vibesite-formfills/' + row.id + '/retry', { method: 'POST' });
+            var d = await r.json();
+            if (!r.ok) alert(d.error || 'Could not retry.');
+            setTimeout(loadVibeSite, 2000);
+          };
+          action.append(button);
+        }
+        var lead = row.lead || {};
+        var leadCell = el('td', {}, [[lead.name, lead.phone, lead.email].filter(Boolean).join(' · ') || '—']);
+        if (lead.message) leadCell.append(el('div', { className: 'muted' }, [lead.message.length > 140 ? lead.message.slice(0, 139) + '…' : lead.message]));
+        leadCell.append(el('details', {}, [el('summary', {}, ['All fields']),
+          el('pre', { className: 'raw' }, [(row.fields || []).map(function (f) { return f.label + ': ' + f.value; }).join('\n') || 'None.']),
+          el('pre', { className: 'raw' }, [JSON.stringify(row.payload, null, 2)])]));
+        var label = FF_STATUS[row.status] || row.status;
+        var status = el('td', { className: 'name' }, [label]);
+        if (row.detail && row.detail.toLowerCase() !== label.toLowerCase()) status.append(el('div', { className: 'muted' }, [row.detail]));
+        if (row.attempts) status.append(el('div', { className: 'muted' }, [row.attempts + (row.attempts === 1 ? ' attempt' : ' attempts')]));
+        if (row.providerId) status.append(el('div', { className: 'muted' }, ['Carrier id ' + row.providerId]));
+        var clientCell = el('td', { className: 'name' }, [row.businessName || '—']);
+        if (row.forwardTo) clientCell.append(el('div', { className: 'muted' }, ['to ' + row.forwardTo]));
+        body.append(el('tr', {}, [
+          el('td', {}, [when(row.receivedAt)]),
+          el('td', {}, [row.hostname, el('div', { className: 'muted' }, ['Profile ' + row.profileId])]),
+          el('td', {}, [row.trackingNumber || '—']),
+          clientCell, leadCell,
+          el('td', {}, [FF_SPAM[row.spam] || '—']),
+          status,
+          action,
+        ]));
+      });
+      table.append(body);
+      $('vsTable').replaceChildren(table);
+    }
+
+    $('vsForm').onsubmit = async function (event) {
+      event.preventDefault();
+      var chosen = document.querySelector('input[name=vsMode]:checked');
+      if (!chosen || !vsLoaded || chosen.value === vsLoaded.mode) { $('vsSaved').textContent = 'Nothing changed.'; return; }
+      if (chosen.value === 'on' && !confirm('Turn VibeSite form fill forwarding on? Clients will get a text for every new VibeSite lead that is not spam.')) return;
+      var r = await fetch('/admin/api/vibesite-formfills', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: chosen.value }) });
+      var d = await r.json();
+      await loadVibeSite();
+      $('vsSaved').textContent = r.ok ? 'Saved ' + clock() + '.' : (d.error || 'Not saved.');
     };
 
     $('replayRejected').onclick = async function () {

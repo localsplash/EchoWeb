@@ -476,6 +476,8 @@ export function registerEchoBeat(
     ['POST', /^\/admin\/api\/forwarding\/\d+\/retry$/, (req) => `Retried forwarding message ${req.path.split('/')[4]}`],
     ['PUT', /^\/admin\/api\/formfills$/, (req) => `Form fill forwarding mode set to ${String(req.body?.mode ?? '?').slice(0, 20)}`],
     ['POST', /^\/admin\/api\/formfills\/\d+\/retry$/, (req) => `Retried form fill ${req.path.split('/')[4]}`],
+    ['PUT', /^\/admin\/api\/vibesite-formfills$/, (req) => `VibeSite form fill forwarding mode set to ${String(req.body?.mode ?? '?').slice(0, 20)}`],
+    ['POST', /^\/admin\/api\/vibesite-formfills\/\d+\/retry$/, (req) => `Retried VibeSite form fill ${req.path.split('/')[4]}`],
     ['POST', /^\/admin\/api\/spam-number$/, (req) => `Sender ${String(req.body?.from ?? '').replace(/\D/g, '').slice(0, 11)} marked ${req.body?.spam ? 'spam' : 'not spam'}`],
     ['POST', /^\/admin\/api\/replay$/, (req) => (req.body?.includeRejected ? 'Processed refused messages' : 'Retried unprocessed messages')],
   ];
@@ -720,6 +722,19 @@ export function registerEchoBeat(
       next();
     },
     forwardingProxy('POST', (req) => `/api/echobeat/formfills/${req.params.id}/retry`),
+  );
+
+  /** VibeSite form fills: the same, apart from Duda's in every way. */
+  app.get('/admin/api/vibesite-formfills', requireAdmin, forwardingProxy('GET', () => '/api/echobeat/vibesite-formfills'));
+  app.put('/admin/api/vibesite-formfills', requireAdmin, forwardingProxy('PUT', () => '/api/echobeat/vibesite-formfills'));
+  app.post(
+    '/admin/api/vibesite-formfills/:id/retry',
+    requireAdmin,
+    (req, res, next) => {
+      if (!/^\d{1,18}$/.test(String(req.params.id))) return res.status(400).json({ error: 'id must be a number' });
+      next();
+    },
+    forwardingProxy('POST', (req) => `/api/echobeat/vibesite-formfills/${req.params.id}/retry`),
   );
 
   /** EchoService's own account of what the carrier delivered. */
