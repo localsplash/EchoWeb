@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>API keys · Echo</title>
+<link rel="icon" href="/img/echo-favicon.svg" type="image/svg+xml">
+<style>
+body{margin:0;background:#eef2f6;color:#172235;font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:6vh auto;padding:32px;background:white;border-radius:16px;box-sizing:border-box}
+@media(max-width:680px){main{margin:0;border-radius:0;padding:24px 16px;min-height:100vh}}
+h1{margin:12px 0 4px;font-size:26px}h2{font-size:18px;margin:32px 0 12px}p{color:#566176;margin:0 0 16px}a{color:#31599b}
+label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
+input,select{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid #b9c4d3;border-radius:8px;font:inherit;background:white;color:inherit}
+button{font:inherit;padding:10px 18px;border-radius:8px;border:1px solid #d4dce7;background:#f8fafc;color:#172235;cursor:pointer}
+button.primary{background:#2457c5;border-color:#2457c5;color:white;margin-top:18px}button:disabled{opacity:.6;cursor:default}
+button.danger{color:#b42318;padding:7px 14px}
+:focus-visible{outline:3px solid #8fb0f5;outline-offset:1px}
+ul{list-style:none;padding:0;margin:0}li{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:14px 0;border-top:1px solid #e3e8ef}
+li strong{overflow-wrap:anywhere}small{display:block;color:#566176;font-size:14px}
+code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
+#created{border:1px solid #7fb08f;background:#f0f8f2;border-radius:10px;padding:18px;margin:20px 0}
+#created p{color:#1f4d2e;margin-bottom:10px}#created code{display:block;background:white;border:1px solid #cfe3d5;border-radius:6px;padding:12px;margin-bottom:12px}
+#status{color:#b42318}#status:empty{display:none}[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<a href="/">Back to messages</a>
+<h1>API keys</h1>
+<p>A key lets your own assistant or program use one of your numbers in Echo. Anyone holding the key can do what it allows, so treat it like a password.</p>
+<p id="status" role="alert"></p>
+
+<section id="created" hidden>
+  <p><strong>Copy this key now.</strong> Echo cannot show it again.</p>
+  <code id="newKey"></code>
+  <button id="copy" type="button">Copy key</button>
+</section>
+
+<h2>Create a key</h2>
+<form id="form">
+  <label for="name">Name</label>
+  <input id="name" maxlength="100" required placeholder="Clawdy" autocomplete="off">
+  <label for="number">Number</label>
+  <select id="number" required></select>
+  <label for="access">Access</label>
+  <select id="access">
+    <option value="read-send">Read and send messages</option>
+    <option value="read">Read messages only</option>
+  </select>
+  <button class="primary" id="create">Create key</button>
+</form>
+
+<h2>Your keys</h2>
+<ul id="keys"></ul>
+<p id="empty" hidden>You have no keys yet.</p>
+
+<h2>Connect an assistant</h2>
+<p>For OpenClaw, save the <a href="/skills/echo-sms/SKILL.md" download="SKILL.md">Echo skill</a> in a folder named <code>skills/echo-sms</code> in its workspace, then set <code>ECHO_API_KEY</code> to your key and <code>ECHO_BASE_URL</code> to <code id="base"></code>. Anything else can follow the <a href="/api/v1/openapi.yaml">API description</a>.</p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const pretty = (n) => String(n).replace(/^\+?1?(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+const day = (d) => new Date(d).toLocaleDateString(undefined, { dateStyle: 'medium' });
+$('base').textContent = location.origin;
+
+async function call(method, path, body) {
+  const response = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body && JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) throw new Error('Sign in again to continue.');
+  if (!response.ok) throw new Error(data.error || 'Echo could not do that. Try again.');
+  return data;
+}
+// Runs an action, showing its failure on the page.
+async function attempt(action) {
+  $('status').textContent = '';
+  try { await action(); } catch (error) { $('status').textContent = error.message; }
+}
+async function loadKeys() {
+  const { keys } = await call('GET', '/api/keys');
+  $('empty').hidden = keys.length > 0;
+  $('keys').replaceChildren(...keys.map((key) => {
+    const row = document.createElement('li'), about = document.createElement('div');
+    const name = document.createElement('strong'), detail = document.createElement('small'), use = document.createElement('small');
+    const revoke = document.createElement('button');
+    name.textContent = key.name;
+    detail.textContent = `${pretty(key.phoneNumber)}, ${key.scopes.includes('messages:send') ? 'read and send' : 'read only'}, ends in ${key.lastFour}`;
+    use.textContent = `Created ${day(key.dtCreated)}, ${key.dtLastUsed ? `last used ${day(key.dtLastUsed)}` : 'never used'}`;
+    about.append(name, detail, use);
+    revoke.className = 'danger'; revoke.type = 'button'; revoke.textContent = 'Revoke';
+    revoke.setAttribute('aria-label', `Revoke ${key.name}`);
+    revoke.onclick = () => {
+      // A second press confirms; anything using the key stops at once.
+      if (revoke.textContent === 'Revoke') {
+        revoke.textContent = 'Confirm revoke';
+        setTimeout(() => { revoke.textContent = 'Revoke'; }, 5000);
+        return;
+      }
+      attempt(async () => { await call('DELETE', `/api/keys/${key.iApiKeyId}`); $('created').hidden = true; await loadKeys(); });
+    };
+    row.append(about, revoke);
+    return row;
+  }));
+}
+$('form').onsubmit = (event) => {
+  event.preventDefault();
+  $('create').disabled = true;
+  attempt(async () => {
+    const created = await call('POST', '/api/keys', { name: $('name').value, businessNumber: $('number').value, access: $('access').value });
+    $('newKey').textContent = created.key;
+    $('copy').textContent = 'Copy key';
+    $('created').hidden = false;
+    $('created').scrollIntoView({ block: 'center' });
+    $('name').value = '';
+    await loadKeys();
+  }).finally(() => { $('create').disabled = false; });
+};
+$('copy').onclick = () => attempt(async () => {
+  await navigator.clipboard.writeText($('newKey').textContent);
+  $('copy').textContent = 'Copied';
+});
+attempt(async () => {
+  const [{ items }, me] = await Promise.all([call('GET', '/api/businesses'), call('GET', '/api/me')]);
+  if (!items.length) {
+    $('form').hidden = true;
+    throw new Error('You have no numbers yet, so there is nothing to make a key for. Ask your Tenant Admin.');
+  }
+  $('number').replaceChildren(...items.map((b) => new Option(`${pretty(b.iBusinessNumber)}, ${b.name}`, b.iBusinessNumber, false, b.iBusinessNumber === me.iBusinessNumber)));
+  await loadKeys();
+});
+</script></body></html>

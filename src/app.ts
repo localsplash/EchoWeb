@@ -10,6 +10,8 @@ import { SettingsUnavailableError } from './settings';
 import { getDb, DatabaseNotConfiguredError } from './db';
 import { registerMediaRoute } from './media';
 import { registerIdentityEventsRoute } from './identityEvents';
+import { registerApiKeyManagement } from './apiKeys';
+import { registerPublicApi } from './publicApi';
 import {
   getSessionIdFromRequest,
   setSessionCookie,
@@ -187,6 +189,9 @@ export function buildApp() {
   app.use((_req, _res, next) => {
     ensureFreshConfig().then(() => next(), next);
   });
+
+  // Ahead of the same-origin rule: it authenticates by API key, never by cookie.
+  registerPublicApi(app, db, loadConfig, logger);
 
   app.use((req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
@@ -478,6 +483,7 @@ export function buildApp() {
     setBusinessCookie(res, binding.iBusinessNumber);
     res.redirect('/');
   });
+  registerApiKeyManagement(app, publicDir, loadConfig, resolveSession);
   app.post('/logout', async (req, res) => {
     const token = getSessionIdFromRequest(req);
     if (token && /^[0-9a-f]{64}$/.test(token))
@@ -864,7 +870,7 @@ export function buildApp() {
   app.use(
     (
       err: unknown,
-      _req: express.Request,
+      req: express.Request,
       res: express.Response,
       _next: express.NextFunction,
     ) => {
@@ -875,6 +881,15 @@ export function buildApp() {
         return res.status(503).json({ error: err.message });
       if (err instanceof TenantBoundaryError)
         return res.status(403).json({ error: err.message });
+      // A body that is not valid JSON, or too large, is the caller's mistake.
+      if ((err as { type?: string })?.type?.startsWith('entity.'))
+        return res
+          .status((err as unknown as { status: number }).status)
+          .json({
+            error: req.path.startsWith('/api/v1/')
+              ? { code: 'invalid_request', message: 'Invalid request body' }
+              : 'Invalid request body',
+          });
       if (err instanceof SettingsUnavailableError) {
         return res.status(503).json({ error: err.message, reason: err.reason });
       }

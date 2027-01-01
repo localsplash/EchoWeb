@@ -61,6 +61,17 @@ authorized business number rather than trusting the browser to choose one.
 EchoService's API has no browser session boundary: `trustedCIDR` restricts who
 can call it, so it must stay private. Carrier ingress alone uses
 `https://echo-webhook.X.TLD/v1/{bandwidth,tychron}/...` and webhook authentication.
+`https://echo.X.TLD/api/v1/...` is the API for people's own programs, such as an
+OpenClaw assistant. Any signed-in person creates keys at `/api-keys`; each key
+reaches one messaging number with read-only or read-and-send access. Identity
+stores the keys and re-checks the owner's access on every call, so this needs
+Identity's `/api/keys` endpoints (migration `0008_api_keys`) and EchoService's
+`GET /api/messages`; deploy both first. Without them `/api/v1` answers an error and
+the rest of Echo is unaffected. The contract is [`openapi.v1.yaml`](openapi.v1.yaml),
+served at `/api/v1/openapi.yaml`, and a ready OpenClaw skill is
+[`public/skills/echo-sms/SKILL.md`](public/skills/echo-sms/SKILL.md). Rate limits and
+remembered `Idempotency-Key`s are held in memory: they reset on restart and are not
+shared between several EchoWeb containers.
 EchoMedia has no public hostname; `/media/...` here checks session and ownership
 before streaming from the private media origin.
 

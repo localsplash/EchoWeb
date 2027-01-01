@@ -20,7 +20,7 @@ ENV NODE_ENV=production
 COPY --from=build /app/package*.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/openapi.yaml ./openapi.yaml
+COPY --from=build /app/openapi.yaml /app/openapi.v1.yaml ./
 COPY public ./public
 # Keep the existing application UID for mounted file ownership.
 RUN addgroup -S -g 101 app && adduser -S -u 100 app -G app

@@ -29,17 +29,20 @@ function mediaPath(raw: string): string | null {
 }
 
 export function registerMediaRoute(
-  app: express.Express,
+  app: express.Router,
   db: mysql.Pool,
   config: () => AppConfig,
   resolveSession: (
     req: express.Request,
-  ) => Promise<PlatformSession | null>,
+    res: express.Response,
+  ) => Promise<Pick<PlatformSession, 'iBusinessNumber'> | null>,
+  /** Full public path; differs from the route when mounted on a router. */
+  prefix = '/media',
 ): void {
   app.get(/^\/media\/(.+)$/, async (req, res) => {
     // The current central membership and selected business are resolved on every
     // file request, including thumbnails and byte-range requests.
-    const session = await resolveSession(req);
+    const session = await resolveSession(req, res);
     if (!session)
       return void res.status(401).json({ error: 'Not logged in' });
     if (!session.iBusinessNumber)
@@ -47,7 +50,7 @@ export function registerMediaRoute(
         .status(403)
         .json({ error: 'Choose an authorized business' });
     const storedPath = mediaPath(
-      req.originalUrl.slice('/media'.length),
+      req.originalUrl.slice(prefix.length),
     );
     if (!storedPath)
       return void res.status(400).json({ error: 'Invalid media path' });
