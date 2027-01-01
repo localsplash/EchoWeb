@@ -1,0 +1,175 @@
+openapi: 3.0.3
+info:
+  title: Echo messaging API
+  version: 1.0.0
+  description: >-
+    Read and send text messages for one Echo number. Create a key on the API keys
+    page in Echo. Each key belongs to one number; requests cannot name another.
+    Limits per key are 120 requests a minute, of which 30 may be sends. Phone
+    numbers are US or Canadian and are returned as +1 and ten digits. Times are
+    UTC. Attachments can be read but not sent.
+servers:
+  - url: /api/v1
+security:
+  - apiKey: []
+components:
+  securitySchemes:
+    apiKey: {type: http, scheme: bearer, description: 'An ak_... key. Access is checked with its owner''s current permissions on every request.'}
+  parameters:
+    limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+    unread: {name: unread, in: query, description: Only unread inbound messages, or conversations that have some, schema: {type: boolean, default: false}}
+  responses:
+    Error:
+      description: >-
+        400 invalid_request, 401 unauthorized, 403 missing_scope, 404 not_found,
+        429 rate_limited (see Retry-After), 502 or 503 unavailable
+      content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details: {description: 'The carrier''s own answer, with send_rejected only'}
+    Conversation:
+      type: object
+      properties:
+        contact: {type: string, example: '+17145550100'}
+        unreadCount: {type: integer}
+        lastMessageAt: {type: string, format: date-time}
+        lastMessagePreview: {type: string, description: First line of the newest message}
+        lastMessageStatus: {$ref: '#/components/schemas/Status'}
+    Status: {type: string, enum: [received, sending, delivered, failed, unknown], description: 'received means the contact sent it'}
+    Message:
+      type: object
+      properties:
+        id: {type: integer, description: Increases in the order Echo stored messages}
+        direction: {type: string, enum: [inbound, outbound]}
+        contact: {type: string, example: '+17145550100'}
+        text: {type: string}
+        status: {$ref: '#/components/schemas/Status'}
+        error: {type: string, nullable: true, description: Why a failed message failed}
+        read: {type: boolean, nullable: true, description: Null for outbound messages}
+        createdAt: {type: string, format: date-time}
+        media:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string, nullable: true}
+              contentType: {type: string, nullable: true}
+              url: {type: string, nullable: true, description: 'Path on this host, fetched with the same key. Null until Echo has stored the file.'}
+paths:
+  /me:
+    get:
+      summary: Which number, business and access this key has
+      responses:
+        '200':
+          description: The key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  number: {type: string}
+                  business: {type: string}
+                  key: {type: object, properties: {name: {type: string}, scopes: {type: array, items: {type: string, enum: ['messages:read', 'messages:send']}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /conversations:
+    get:
+      summary: Conversations, most recent first
+      parameters:
+        - $ref: '#/components/parameters/unread'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: Conversations
+          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/Conversation'}}, hasMore: {type: boolean}}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /conversations/{contact}/read:
+    post:
+      summary: Mark a conversation read for everyone who uses the number (needs messages:send)
+      parameters:
+        - {name: contact, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Marked read}
+        default: {$ref: '#/components/responses/Error'}
+  /messages:
+    get:
+      summary: Messages in every conversation, or in one
+      description: >-
+        Newest first. With after, oldest first from that id onwards: to watch for new
+        messages, keep the highest id seen and pass it as after next time.
+      parameters:
+        - {name: contact, in: query, description: Only the conversation with this phone number, schema: {type: string}}
+        - {name: after, in: query, description: Only messages with a higher id, schema: {type: integer}}
+        - {name: before, in: query, description: Only messages with a lower id; not together with after, schema: {type: integer}}
+        - {name: direction, in: query, schema: {type: string, enum: [inbound, outbound]}}
+        - $ref: '#/components/parameters/unread'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: Messages
+          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/Message'}}, hasMore: {type: boolean}}}}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      summary: Send a text message
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: >-
+            Any unique value for this message. Repeating a request with the same value
+            within 24 hours returns the first outcome, including a failure, and does not
+            send again. Echo forgets these values when it restarts.
+          schema: {type: string, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to, text]
+              properties:
+                to: {type: string, example: '+17145550100'}
+                text: {type: string, minLength: 1, maxLength: 1600}
+      responses:
+        '202':
+          description: The carrier accepted it. Read the message by id for delivery.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: integer, nullable: true}
+                  status: {type: string, enum: [sending]}
+                  from: {type: string}
+                  to: {type: string}
+                  text: {type: string}
+        '422': {description: 'idempotency_mismatch: the Idempotency-Key was used for a different message'}
+        '502':
+          description: >-
+            send_rejected: the carrier refused it and it was not sent.
+            send_unconfirmed: it may have been sent, so do not resend it automatically.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+        default: {$ref: '#/components/responses/Error'}
+  /messages/{id}:
+    get:
+      summary: One message, with its delivery status
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: The message, content: {application/json: {schema: {$ref: '#/components/schemas/Message'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /media/{path}:
+    get:
+      summary: Download an attachment, using the url from a message
+      parameters:
+        - {name: path, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: The file}
+        default: {$ref: '#/components/responses/Error'}

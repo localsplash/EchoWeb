@@ -37,6 +37,7 @@ export type PlatformIdentity = z.infer<typeof active>;
 export interface BusinessBinding {
   iOrgId: number | null;
   iTenantId: number;
+  iPhoneNumberId: number;
   iBusinessNumber: number;
   name: string;
   role: 'TENANT_ADMIN' | 'USER' | 'SUPER_ADMIN';
@@ -133,6 +134,7 @@ export async function resolvePlatformSession(
       return {
         iOrgId: null,
         iTenantId: n.iTenantId,
+        iPhoneNumberId: n.iPhoneNumberId,
         iBusinessNumber: Number(n.phoneNumber.slice(2)),
         name: n.label ? `${tenant.name} — ${n.label}` : tenant.name,
         role: tenant.role,
